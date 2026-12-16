@@ -1,0 +1,1191 @@
+import * as THREE from 'three';
+import { generateCourse, TrackPainter, buildCourseScene, LANE_HALF } from './course.js';
+import { LineSystem, LINE_TYPES, smoothPath, simplify, erasePath } from './lines.js';
+import { Sim } from './physics.js';
+import { Race } from './race.js';
+import { Particles, Snowfall } from './particles.js';
+import { Audio } from './audio.js';
+import { makeComposer } from './post.js';
+import { mountainName, clamp, lerp } from './rng.js';
+
+// ---------------------------------------------------------------------------
+// Renderer / scene
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: params.has('capture') });
+const DPR = Math.min(window.devicePixelRatio || 1, 1.75);
+renderer.setPixelRatio(DPR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.3;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.localClippingEnabled = true;
+app.appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+const draftGrid = new THREE.GridHelper(1800, 180, '#b6c4ce', '#b6c4ce');
+draftGrid.rotation.x = Math.PI / 2;
+draftGrid.position.z = -1;
+draftGrid.material.transparent = true;
+draftGrid.material.opacity = 0.18;
+draftGrid.material.depthWrite = false;
+scene.add(draftGrid);
+const HORIZON = new THREE.Color('#e4eef6');
+scene.fog = new THREE.Fog(HORIZON, 160, 520);
+scene.background = HORIZON;
+
+const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.5, 2000);
+
+// sky dome
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(900, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: { top: { value: new THREE.Color('#3f86d0') }, mid: { value: new THREE.Color('#96c3ec') }, bot: { value: HORIZON } },
+    vertexShader: `varying vec3 vW; void main(){ vW = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0);} `,
+    fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bot; varying vec3 vW;
+      void main(){ float h = vW.y; vec3 c = mix(bot, mid, smoothstep(-0.05, 0.25, h)); c = mix(c, top, smoothstep(0.25, 0.8, h));
+      gl_FragColor = vec4(c, 1.0);
+      }`,
+  }),
+);
+sky.renderOrder = -10;
+scene.add(sky);
+
+// low, hard sun from uphill so tree shadows stretch across the slope;
+// a weak cool sky fill keeps shadowed snow blue instead of grey
+const hemi = new THREE.HemisphereLight('#bcd8f7', '#9aa6b8', 0.9);
+scene.add(hemi);
+const SUN_DIR = new THREE.Vector3(-0.62, 0.52, 0.48).normalize();
+const sun = new THREE.DirectionalLight('#fff3e2', 4.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+const SH = 70;
+Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 1, far: 400 });
+sun.shadow.bias = -0.0003;
+sun.shadow.normalBias = 0.04;
+sun.shadow.radius = 4;
+scene.add(sun, sun.target);
+
+const clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1000);
+
+const post = makeComposer(renderer, scene, camera);
+const fx = new Particles(5000, false);
+const glow = new Particles(1500, true);
+const snowfall = new Snowfall(1600);
+scene.add(fx.points, glow.points, snowfall.points);
+const audio = new Audio();
+
+// ---------------------------------------------------------------------------
+// World
+// ---------------------------------------------------------------------------
+const lines = new LineSystem(scene, null);
+for (const [k, m] of Object.entries(lines.mats)) {
+  if (k === 'tex') continue;
+  const list = m.isMaterial ? [m] : Object.values(m);
+  for (const mm of list) { mm.clippingPlanes = [clip]; mm.clipShadows = true; }
+}
+const world = { course: null, lines, rails: [] };
+const sim = new Sim(scene, world);
+const race = new Race({ sim, scene, camera, audio });
+
+let seed = +(params.get('seed') || localStorage.getItem('sledline:seed') || 1 + Math.floor(Math.random() * 99999));
+let course, painter, courseScene;
+let riderCount = clamp(+(localStorage.getItem('sledline:riders') || 30), 1, 80);
+const capStrips = new THREE.Group();
+scene.add(capStrips);
+const starGroup = new THREE.Group();
+scene.add(starGroup);
+let stars = [];
+
+const STAR_GEO = (() => {
+  const s = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
+    const r = i % 2 ? 0.42 : 1;
+    s[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r);
+  }
+  const g = new THREE.ExtrudeGeometry(s, { depth: 0.28, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.1, bevelSegments: 2 });
+  g.center();
+  g.scale(0.85, 0.85, 0.85);
+  return g;
+})();
+const STAR_MAT = new THREE.MeshStandardMaterial({ color: '#ffc21a', emissive: '#ff9d00', emissiveIntensity: 0.55, metalness: 0.35, roughness: 0.3 });
+const HALO_TEX = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,230,140,0.9)');
+  gr.addColorStop(0.35, 'rgba(255,200,60,0.35)');
+  gr.addColorStop(1, 'rgba(255,200,60,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+
+function disposeTree(o) {
+  o.traverse((m) => {
+    if (m.geometry && m.geometry !== STAR_GEO) m.geometry.dispose();
+    if (m.material) for (const mm of [].concat(m.material)) { if (mm !== STAR_MAT) mm.dispose(); }
+  });
+}
+
+function buildStars() {
+  starGroup.clear();
+  stars = course.stars.map((s, i) => {
+    const g = new THREE.Group();
+    g.position.set(s.x, s.y, s.z);
+    const m = new THREE.Mesh(STAR_GEO, STAR_MAT);
+    m.castShadow = true;
+    g.add(m);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: HALO_TEX, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending }));
+    halo.scale.setScalar(4);
+    g.add(halo);
+    starGroup.add(g);
+    return { ...s, obj: g, mesh: m, halo, taken: false, ph: i * 1.7, pop: 0 };
+  });
+}
+
+function loadMountain(newSeed) {
+  seed = newSeed;
+  localStorage.setItem('sledline:seed', String(seed));
+  if (courseScene) {
+    scene.remove(courseScene.group, courseScene.cap);
+    disposeTree(courseScene.group);
+    disposeTree(courseScene.cap);
+  }
+  if (painter) painter.texture.dispose();
+  course = generateCourse(seed);
+  painter = new TrackPainter(course);
+  courseScene = buildCourseScene(course, clip, painter.texture);
+  scene.add(courseScene.group, courseScene.cap);
+  world.course = course;
+  world.rails = course.rails;
+  lines.setCourse(course);
+  lines.setTrackTexture(painter.texture);
+  history.length = 0;
+  try { lines.load(JSON.parse(localStorage.getItem('sledline:' + seed) || '[]')); } catch { /* ignore */ }
+  rebuildCaps();
+  sceneSig = '[]';
+  sim.setCount(riderCount, seed);
+  race.assign(seed);
+  buildStars();
+  document.getElementById('mtn-name').textContent = mountainName(seed);
+  document.getElementById('seed').textContent = '#' + seed;
+  frameRoute();
+  Object.assign(editCamS, editCam);
+  resetRun();
+  setMode('edit', true);
+  updateHint();
+}
+
+// The 3D mountain is re-sculpted around the drawn route when a run starts;
+// edit mode keeps the seed's cross-section as the drawing reference.
+let sceneSig = '';
+function conformScene() {
+  const route = lines.strokes.filter((s) => s.type !== 'antigrav').map((s) => ({ type: s.type, pts: s.pts }));
+  const sig = JSON.stringify(route);
+  if (sig === sceneSig) return;
+  sceneSig = sig;
+  const c = route.length ? generateCourse(seed, route) : course;
+  const built = buildCourseScene(c, clip, painter.texture, { cap: false });
+  scene.remove(courseScene.group);
+  disposeTree(courseScene.group);
+  Object.assign(courseScene, { group: built.group, terrain: built.terrain, crowd: built.crowd, flags: built.flags });
+  scene.add(built.group);
+  world.course = c;
+  world.rails = c.rails;
+}
+
+// ---------------------------------------------------------------------------
+// Edit-mode cross-section caps for strokes (crisp Line-Rider-style lines)
+// ---------------------------------------------------------------------------
+const capMats = {};
+for (const [k, t] of Object.entries(LINE_TYPES)) {
+  capMats[k] = new THREE.MeshBasicMaterial({ color: t.color, toneMapped: false });
+}
+const capEdge = new THREE.MeshBasicMaterial({ color: '#1d2b44', toneMapped: false });
+function strip(pts, w, z) {
+  const pos = [], idx = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const l = Math.hypot(nx, ny) || 1;
+    nx /= l; ny /= l;
+    pos.push(pts[i][0] + nx * w, pts[i][1] + ny * w, z, pts[i][0] - nx * w, pts[i][1] - ny * w, z);
+    if (i) { const o = (i - 1) * 2; idx.push(o, o + 1, o + 2, o + 1, o + 3, o + 2); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+function capFor(type, pts) {
+  const g = new THREE.Group();
+  if (pts.length < 2) return g;
+  const outer = new THREE.Mesh(strip(pts, 0.19, 0.05), capEdge);
+  const inner = new THREE.Mesh(strip(pts, 0.12, 0.07), capMats[type]);
+  for (const d of [pts[0], pts[pts.length - 1]]) {
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.3, 16), capEdge);
+    dot.position.set(d[0], d[1], 0.06);
+    const dot2 = new THREE.Mesh(new THREE.CircleGeometry(0.18, 16), capMats[type]);
+    dot2.position.set(d[0], d[1], 0.08);
+    g.add(dot, dot2);
+  }
+  g.add(outer, inner);
+  return g;
+}
+function rebuildCaps() {
+  capStrips.children.forEach(disposeTree);
+  capStrips.clear();
+  for (const s of lines.strokes) capStrips.add(capFor(s.type, s.pts));
+}
+let previewCap = null;
+function setPreviewCap(type, pts) {
+  if (previewCap) { scene.remove(previewCap); disposeTree(previewCap); previewCap = null; }
+  if (!type || pts.length < 2) return;
+  previewCap = capFor(type, pts.length > 3 ? smoothPath(simplify(pts, 0.06)) : pts);
+  scene.add(previewCap);
+}
+
+function save() {
+  localStorage.setItem('sledline:' + seed, JSON.stringify(lines.serialize()));
+}
+
+// ---------------------------------------------------------------------------
+// Modes & cameras
+// ---------------------------------------------------------------------------
+let mode = 'edit';
+let reveal = 0; // 0 = cut-away cross-section, 1 = full 3D diorama
+const editCam = { cx: 20, cy: 0, dist: 78 };
+const editCamS = { ...editCam };
+const camModes = ['Cinematic', 'Chase', 'Side', 'Overview'];
+let camMode = 0;
+let playZoom = 1;
+const orbit = { yaw: 0, pitch: 0, x: 0, y: 0 };
+const camPos = new THREE.Vector3();
+const camLook = new THREE.Vector3();
+const focus = new THREE.Vector3();
+let slowmo = false;
+let acc = 0;
+
+function setMode(m, instant) {
+  if (m === 'play' && !lines.strokes.length) {
+    toast('Draw from the blue start point first. There is no preset route.');
+    return;
+  }
+  mode = m;
+  const playing = m === 'play';
+  document.getElementById('toolbar').classList.toggle('playing', playing);
+  document.getElementById('playbar').classList.toggle('hidden', !playing);
+  const btn = document.getElementById('btn-play');
+  btn.classList.toggle('stop', playing);
+  document.getElementById('play-label').textContent = playing ? 'Stop' : 'Ride';
+  document.getElementById('hint').style.opacity = playing ? 0 : 1;
+  hideResults();
+  acc = 0;
+  if (instant) reveal = playing ? 1 : 0;
+  if (playing) {
+    conformScene();
+    resetRun();
+    sim.reset();
+    Object.assign(orbit, { yaw: 0, pitch: 0, x: 0, y: 0 });
+    run.active = true;
+    race.start();
+    focus.set(0, course.heightAt(0, 0), 0);
+    if (instant) { computePlayCam(1, true); }
+  } else {
+    run.active = false;
+    race.stop();
+    sim.reset();
+    resetRun();
+  }
+}
+
+function togglePlay() {
+  audio.init();
+  audio.click();
+  setMode(mode === 'play' && !run.resultsShown ? 'edit' : 'play');
+}
+
+function leaders() {
+  const win = race.order[0];
+  if (run.pulse > 0 && win) return win.sled.p.clone();
+  const act = sim.riders.filter((r) => r.state === 'riding' || (r.state === 'crashed' && !r.done));
+  const pool = act.length ? act : sim.riders.filter((r) => r.state !== 'lost');
+  if (!pool.length) return null;
+  pool.sort((a, b) => b.sled.p.x - a.sled.p.x);
+  const top = pool.slice(0, Math.max(1, Math.ceil(pool.length * 0.5)));
+  const c = new THREE.Vector3();
+  let w = 0;
+  top.forEach((r, i) => {
+    const wt = 1 / (1 + i * 0.6);
+    c.addScaledVector(r.state === 'crashed' ? r.person.p : r.sled.p, wt);
+    w += wt;
+  });
+  return c.divideScalar(w);
+}
+
+const _tmpV = new THREE.Vector3();
+function computePlayCam(dt, snap) {
+  const L = leaders();
+  if (L) {
+    // stay above the terrain in crevasses so the camera doesn't dive into the ice
+    L.y = Math.max(L.y, world.course.envAt(L.x) - 30);
+    const k = snap ? 1 : 1 - Math.exp(-dt * 2.4);
+    focus.lerp(L, k);
+  }
+  let pos, look;
+  const z = playZoom;
+  if (camMode === 0) {
+    pos = _tmpV.set(focus.x - 32 * z, focus.y + 56 * z, focus.z * 0.25 + 64 * z);
+    look = new THREE.Vector3(focus.x + 8, focus.y - 2, focus.z * 0.25);
+  } else if (camMode === 1) {
+    pos = _tmpV.set(focus.x - 17 * z, focus.y + 8.5 * z, focus.z * 0.7);
+    look = new THREE.Vector3(focus.x + 10, focus.y - 1.5, focus.z * 0.8);
+  } else if (camMode === 2) {
+    pos = _tmpV.set(focus.x + 2, focus.y + 5 * z, 46 * z);
+    look = new THREE.Vector3(focus.x + 4, focus.y, 0);
+  } else {
+    const cx = lerp(focus.x, course.L * 0.5, 0.75);
+    const cy = world.course.envAt(cx) - 8;
+    const d = (course.X1 - course.X0) * 0.5 / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect) * 1.02 * z;
+    pos = _tmpV.set(cx - d * 0.12, cy + d * 0.62, d * 0.78);
+    look = new THREE.Vector3(cx, cy, 0);
+  }
+  const offset = pos.clone().sub(look);
+  const sph = new THREE.Spherical().setFromVector3(offset);
+  sph.theta += orbit.yaw;
+  sph.phi = clamp(sph.phi + orbit.pitch, 0.15, Math.PI * 0.47);
+  offset.setFromSpherical(sph);
+  look.x += orbit.x;
+  look.y += orbit.y;
+  pos.copy(look).add(offset);
+  const k2 = snap ? 1 : 1 - Math.exp(-dt * 3);
+  camPos.lerp(pos, k2);
+  camLook.lerp(look, k2);
+  if (snap) { camPos.copy(pos); camLook.copy(look); }
+}
+
+function editCamPose(out, look, c = editCamS) {
+  out.set(c.cx, c.cy, c.dist);
+  look.set(c.cx, c.cy, 0);
+}
+
+function updateCamera(dt) {
+  // ease the edit cam
+  const ke = 1 - Math.exp(-dt * 14);
+  editCamS.cx = lerp(editCamS.cx, editCam.cx, ke);
+  editCamS.cy = lerp(editCamS.cy, editCam.cy, ke);
+  editCamS.dist = lerp(editCamS.dist, editCam.dist, ke);
+  // reveal animation between cross-section and diorama
+  const target = mode === 'play' ? 1 : 0;
+  reveal += (target - reveal) * (1 - Math.exp(-dt * 3.2));
+  if (Math.abs(target - reveal) < 0.002) reveal = target;
+  if (mode === 'play') computePlayCam(dt, false);
+  const ep = new THREE.Vector3(), el = new THREE.Vector3();
+  editCamPose(ep, el);
+  const s = reveal * reveal * (3 - 2 * reveal);
+  camera.position.lerpVectors(ep, camPos, s);
+  const look = new THREE.Vector3().lerpVectors(el, camLook, s);
+  camera.lookAt(look);
+  // clipping sweep: the slab "grows" towards the camera
+  clip.constant = reveal >= 0.999 ? 1000 : 0.02 + Math.pow(reveal, 2.2) * 60;
+  if (courseScene) {
+    courseScene.cap.visible = reveal < 0.02;
+    courseScene.group.visible = reveal > 0.02;
+  }
+  lines.group.visible = reveal > 0.02;
+  draftGrid.visible = reveal < 0.02;
+  starGroup.visible = reveal > 0.02;
+  scene.background = reveal < 0.02 ? new THREE.Color('#e3ebef') : HORIZON;
+  sky.visible = reveal > 0.02;
+  capStrips.visible = reveal < 0.5;
+  // shadow camera follows the action
+  const sc = mode === 'play' ? focus : look;
+  sun.target.position.copy(sc);
+  sun.position.copy(sc).addScaledVector(SUN_DIR, 160);
+  // texel snapping to avoid shimmering
+  const texel = (2 * SH) / 4096;
+  sun.position.x = Math.round(sun.position.x / texel) * texel;
+  sun.target.position.x = sun.position.x - SUN_DIR.x * 160;
+  sky.position.copy(camera.position);
+  // fog scales with framing distance so the diorama always reads crisply
+  const fd = camera.position.distanceTo(look);
+  scene.fog.near = Math.max(120, fd * 1.25);
+  scene.fog.far = Math.max(480, fd * 3.2);
+}
+
+// ---------------------------------------------------------------------------
+// Run state, scoring, HUD
+// ---------------------------------------------------------------------------
+const run = { active: false, stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 };
+function resetRun() {
+  Object.assign(run, { stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 });
+  resetStars();
+  fx.clear(); glow.clear();
+  if (painter) painter.clear();
+  for (const p of popups) p.el.remove();
+  popups.length = 0;
+}
+function resetStars() {
+  for (const s of stars) { s.taken = false; s.obj.visible = true; s.obj.scale.setScalar(1); s.pop = 0; }
+}
+function score() {
+  return run.stars * 500 + run.finished * 300 + run.flips * 250 + Math.round(run.airSum * 60) - run.crashes * 40 + race.bonus();
+}
+const $ = (id) => document.getElementById(id);
+let lastHud = '';
+function updateHud() {
+  const n = sim.riders.length;
+  const hud = `${run.stars}|${run.finished}|${Math.floor(run.time * 10)}|${score()}`;
+  if (hud === lastHud) return;
+  const prev = lastHud.split('|');
+  lastHud = hud;
+  const set = (id, v, bump) => {
+    const el = $(id);
+    if (el.textContent !== v) {
+      el.textContent = v;
+      if (bump) { el.parentElement.classList.remove('bump'); void el.offsetWidth; el.parentElement.classList.add('bump'); }
+    }
+  };
+  set('st-stars', `${run.stars}/${stars.length}`, prev[0] !== String(run.stars));
+  set('st-fin', `${run.finished}/${n}`, prev[1] !== String(run.finished));
+  set('st-time', run.time.toFixed(1));
+  set('st-score', String(Math.max(0, score())));
+}
+
+function showResults() {
+  run.resultsShown = true;
+  const n = sim.riders.length;
+  const sc = Math.max(0, score());
+  const key = 'sledline:best:' + seed;
+  const best = +(localStorage.getItem(key) || 0);
+  $('res-best').textContent = sc > best && sc > 0 ? 'Personal best' : best ? `Best ${best}` : '';
+  if (sc > best) localStorage.setItem(key, String(sc));
+  const ratio = run.finished / n;
+  $('res-podium').innerHTML = race.podiumHTML();
+  const w = race.order[0];
+  $('res-title').textContent = w ? `${w.name} takes first.` : ratio > 0 ? 'The descent.' : 'A work in progress.';
+  $('res-fin').textContent = `${run.finished}/${n}`;
+  $('res-stars').textContent = `${run.stars}/${stars.length}`;
+  $('res-air').textContent = run.air.toFixed(1) + 's';
+  $('res-flips').textContent = run.flips;
+  $('res-speed').textContent = Math.round(run.top * 3.6) + ' km/h';
+  $('res-crash').textContent = run.crashes;
+  $('res-score').textContent = sc;
+  $('results').classList.remove('hidden');
+}
+function hideResults() { $('results').classList.add('hidden'); }
+
+// ---------------------------------------------------------------------------
+// Popups (DOM text attached to world points)
+// ---------------------------------------------------------------------------
+const popups = [];
+const popLayer = $('popups');
+function popup(text, pos, color = '#1d2b44', big = false) {
+  if (popups.length > 14) { popups[0].el.remove(); popups.shift(); }
+  const el = document.createElement('div');
+  el.className = 'pop' + (big ? ' big' : '');
+  el.textContent = text;
+  el.style.setProperty('--c', color);
+  popLayer.appendChild(el);
+  popups.push({ el, p: pos.clone().add(new THREE.Vector3(0, 2.2, 0)), t: 0, life: big ? 1.6 : 1.15, dx: (Math.random() - 0.5) * 30 });
+}
+function updatePopups(dt) {
+  const v = new THREE.Vector3();
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    p.t += dt;
+    if (p.t > p.life) { p.el.remove(); popups.splice(i, 1); continue; }
+    v.copy(p.p).project(camera);
+    const x = (v.x * 0.5 + 0.5) * innerWidth + p.dx * p.t;
+    const y = (-v.y * 0.5 + 0.5) * innerHeight - p.t * 50;
+    const k = p.t / p.life;
+    const sc = k < 0.15 ? 0.4 + (k / 0.15) * 0.8 : 1.2 - Math.min(0.2, (k - 0.15) * 0.8);
+    p.el.style.opacity = k > 0.7 ? (1 - k) / 0.3 : 1;
+    p.el.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) scale(${sc}) rotate(${Math.sin(p.t * 9) * 3}deg)`;
+    p.el.style.display = v.z > 1 ? 'none' : '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Effects
+// ---------------------------------------------------------------------------
+const C = (h) => new THREE.Color(h);
+const SNOWC = [C('#ffffff'), C('#eaf3fb'), C('#d6e6f5')];
+const SPARK = [C('#ffcf4a'), C('#ff8a1f'), C('#fff2b0')];
+const AG = [C('#b48cff'), C('#7ff3ff')];
+const BOUNCEC = [C('#3ff09a'), C('#c9ffe2')];
+const CONF = ['#e2463b', '#2f6fd6', '#ffd23f', '#1f9d74', '#f45d9a', '#8b5cf6', '#ff7a1a'].map(C);
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+function snowBurst(p, n, power = 4, size = 0.5) {
+  for (let i = 0; i < n; i++) {
+    fx.spawn(p.x + rnd(-0.4, 0.4), p.y + rnd(0, 0.3), p.z + rnd(-0.4, 0.4), rnd(-1, 1) * power, rnd(0.5, 1.4) * power, rnd(-1, 1) * power, rnd(0.5, 1.1), size * rnd(0.6, 1.4), pick(SNOWC), 2.2, 5);
+  }
+}
+function confetti(x, y, z, n = 60) {
+  for (let i = 0; i < n; i++) {
+    fx.spawn(x + rnd(-4, 4), y + rnd(4, 7), z + rnd(-6, 6), rnd(-4, 4), rnd(3, 9), rnd(-4, 4), rnd(1.6, 2.8), rnd(0.18, 0.3), pick(CONF), 1.4, 4);
+  }
+}
+
+const CRASH_WORDS = ['Wipeout', 'Tumbled', 'Lost balance'];
+sim.on((type, r, a) => {
+  if (!run.active) return;
+  const p = r.state === 'crashed' ? r.person.p : r.sled.p;
+  switch (type) {
+    case 'go':
+      if (r.i === 0) { audio.tone(392, 0.12, 'triangle', 0.08); audio.tone(784, 0.3, 'triangle', 0.08, 1, 0.1); }
+      snowBurst(r.sled.p, 6, 2, 0.35);
+      break;
+    case 'crash':
+      run.crashes++;
+      audio.crash();
+      snowBurst(p, 26, 4.5, 0.6);
+      popup(pick(CRASH_WORDS), p, '#e2463b');
+      break;
+    case 'fall':
+      popup('Off course', p, '#2f6fd6');
+      break;
+    case 'finish':
+      run.finished++;
+      audio.finish();
+      courseScene.crowd.cheer = 1;
+      if (audio.throttle('cheer', 1500)) audio.cheer();
+      confetti(course.finishX + 4, p.y, p.z, 40);
+      {
+        const place = race.onFinish(r, run.time);
+        if (place === 1) {
+          race.showBanner(r);
+          run.pulse = 1.6;
+          confetti(course.finishX + 4, p.y, p.z, 90);
+          if (r === race.pickRider) { audio.star(); }
+        } else if (place <= 3 || r === race.pickRider) popup(`${r.name} · ${place === 2 ? '2nd' : place === 3 ? '3rd' : '#' + place}`, p, '#506a79');
+      }
+      break;
+    case 'flip':
+      run.flips += a;
+      audio.flip();
+      popup(a > 1 ? `${a} flips` : 'Flip', p, '#8b5cf6', a > 1);
+      break;
+    case 'bigair':
+      run.air = Math.max(run.air, a);
+      if (r === race.pickRider || r === race.leader) popup(`${a.toFixed(1)}s airborne`, p, '#506a79');
+      break;
+    case 'land':
+      if (r.air > 0.4) run.airSum += r.air;
+      if (a > 3.5) { audio.land(a); snowBurst(r.sled.p, Math.min(30, Math.floor(a * 1.4)), Math.min(6, a * 0.35), 0.55); }
+      break;
+    case 'thud':
+      if (audio.throttle('thud', 120)) audio.land(a.impact * 0.6);
+      snowBurst(a.p, 5, 2, 0.4);
+      break;
+    case 'bump':
+      audio.bump();
+      break;
+  }
+});
+
+function riderFx(dt) {
+  let slide = 0, air = 0, speed = 0;
+  for (const r of sim.riders) {
+    if (r.state === 'ready' || r.state === 'lost') continue;
+    const b = r.sled;
+    const sp = b.v.length();
+    speed = Math.max(speed, sp);
+    if (r.state === 'riding') run.top = Math.max(run.top, sp);
+    if (!b.ground) { if (r.state === 'riding') air++; }
+    else {
+      if (b.kind === 'terrain') {
+        slide += Math.min(1, sp / 12);
+        painter.paint(b.p.x, b.p.z, r.model.kind === 'tube' ? 1.3 : 0.9, Math.min(1, 0.3 + sp / 15));
+        const chance = sp * dt * 3.2;
+        if (Math.random() < chance) {
+          const side = Math.random() < 0.5 ? -1 : 1;
+          fx.spawn(b.p.x - b.v.x * 0.05, b.p.y - b.r * 0.6, b.p.z + side * 0.4, -b.v.x * 0.15 + rnd(-1, 1), rnd(1, 2.5) + sp * 0.08, side * rnd(0.5, 2) + b.v.z * 0.2, rnd(0.4, 0.8), rnd(0.25, 0.5), pick(SNOWC), 2.5, 6);
+        }
+      } else if (b.kind === 'line') {
+        slide += Math.min(1, sp / 16) * 0.6;
+        if (b.lineType === 'static') {
+          for (const z of [-0.24, 0.24]) painter.paint(b.p.x, b.p.z + z, 0.09, Math.min(1, sp / 12));
+          if (Math.random() < Math.min(0.65, sp * dt * 1.4)) {
+            fx.spawn(b.p.x - 0.55, b.p.y - b.r + 0.06, b.p.z + rnd(-0.3, 0.3), -b.v.x * 0.1, rnd(0.1, 0.7), rnd(-0.5, 0.5), rnd(0.2, 0.45), rnd(0.06, 0.15), pick(SNOWC), 3, 3);
+          }
+        }
+        if (b.lineType === 'boost' && Math.random() < 0.8) {
+          glow.spawn(b.p.x - b.v.x * 0.04, b.p.y - b.r * 0.5, b.p.z + rnd(-0.4, 0.4), -b.v.x * 0.25 + rnd(-1, 1), rnd(0, 2), rnd(-1, 1), rnd(0.25, 0.5), rnd(0.2, 0.4), pick(SPARK), 3, 2);
+          if (b.events.boost > 0) audio.boost();
+        }
+        if (b.lineType === 'antigrav' && Math.random() < 0.45) {
+          glow.spawn(b.p.x, b.p.y - b.r * 0.6, b.p.z + rnd(-0.6, 0.6), rnd(-1, 1), rnd(-1, 1), rnd(-1, 1), rnd(0.5, 0.9), rnd(0.25, 0.45), pick(AG), 1.5, 0);
+        }
+      } else if (b.kind === 'rail') {
+        if (Math.random() < 0.9) glow.spawn(b.p.x, b.p.y - b.r, b.p.z, -b.v.x * 0.2 + rnd(-2, 2), rnd(1, 3.5), rnd(-2, 2), rnd(0.2, 0.45), rnd(0.12, 0.22), pick(SPARK), 1, 9);
+        audio.grind();
+      }
+    }
+    if (b.events.bounce > 0) {
+      audio.bounce();
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2;
+        glow.spawn(b.p.x, b.p.y - b.r, b.p.z, Math.cos(a) * 5, 0.5, Math.sin(a) * 5, 0.45, 0.35, pick(BOUNCEC), 4, 0);
+      }
+      b.events.bounce = 0;
+    }
+    b.events.boost = Math.max(0, b.events.boost - dt);
+  }
+  audio.ambience(slide, air, speed);
+}
+
+function updateStars(t, dt) {
+  for (const s of stars) {
+    if (s.taken) {
+      if (s.pop < 1) {
+        s.pop = Math.min(1, s.pop + dt * 3);
+        s.obj.scale.setScalar(1 + s.pop * 0.8);
+        s.obj.position.y += dt * 6;
+        s.mesh.rotation.y += dt * 25;
+        s.halo.material.opacity = 1 - s.pop;
+        if (s.pop >= 1) s.obj.visible = false;
+      }
+      continue;
+    }
+    s.obj.position.y = s.y + Math.sin(t * 2 + s.ph) * 0.25;
+    s.mesh.rotation.y = t * 2.2 + s.ph;
+    s.halo.material.opacity = 0.75 + Math.sin(t * 5 + s.ph) * 0.2;
+    if (!run.active) continue;
+    for (const r of sim.riders) {
+      if (r.state !== 'riding' && r.state !== 'crashed') continue;
+      const p = r.state === 'riding' ? r.sled.p : r.person.p;
+      if (p.distanceToSquared(s.obj.position) < 2.4 * 2.4) {
+        s.taken = true;
+        s.pop = 0;
+        run.stars++;
+        audio.star();
+        popup('+★', s.obj.position, '#ff9d00');
+        for (let i = 0; i < 40; i++) glow.spawn(s.obj.position.x, s.obj.position.y, s.obj.position.z, rnd(-6, 6), rnd(-4, 8), rnd(-6, 6), rnd(0.5, 1), rnd(0.2, 0.45), pick(SPARK), 2.5, 4);
+        break;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Input: drawing, erasing, navigation
+// ---------------------------------------------------------------------------
+const TOOLS = [...Object.keys(LINE_TYPES), 'eraser'];
+let tool = 'static';
+const history = [];
+const toolsEl = $('tools');
+for (const k of TOOLS) {
+  const t = LINE_TYPES[k];
+  const b = document.createElement('button');
+  b.className = 'tool';
+  b.dataset.tool = k;
+  b.title = t ? t.hint : 'Erase lines';
+  b.innerHTML = t
+    ? `<span class="sw" style="background:${{ static: '#859cab', boost: '#c08b52', antigrav: '#8b7aad', bounce: '#669885' }[k]}"></span>${t.label}`
+    : '<svg viewBox="0 0 24 24"><path d="m14 4 6 6-10 10H6l-4-4ZM8 10l6 6M10 20h11" /></svg>Eraser';
+  b.setAttribute('aria-pressed', 'false');
+  b.onclick = () => setTool(k);
+  toolsEl.appendChild(b);
+}
+function setTool(k) {
+  tool = k;
+  for (const b of toolsEl.children) {
+    const active = b.dataset.tool === k;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  }
+  $('eraser-cursor').style.display = k === 'eraser' && mode === 'edit' ? 'block' : 'none';
+  canvas.style.cursor = k === 'eraser' ? 'none' : 'crosshair';
+  updateHint();
+  audio.click();
+}
+function updateHint() {
+  if (!course) return;
+  const t = LINE_TYPES[tool];
+  const n = lines.strokes.length;
+  const connected = lines.strokes.some((s) => s.pts.some(([x, y]) => Math.hypot(x - course.start.x, y - course.start.y) < 1.2));
+  $('hint').innerHTML = n === 0
+    ? '<b>Start at the blue point.</b> Only your lines carry the riders.'
+    : tool === 'eraser' ? 'Drag across a line to erase a section.'
+      : !connected ? '<b>Connect your route to the blue start point.</b> Endpoints snap together.'
+        : `<b>${t.label}</b> · ${t.hint} <span class="dim">· F to fit route</span>`;
+}
+
+function updateRoutePins() {
+  camera.updateMatrixWorld();
+  for (const [id, p] of [['start-pin', course.start], ['finish-pin', course.finish]]) {
+    const el = $(id);
+    const v = new THREE.Vector3(p.x, p.y, 0.1).project(camera);
+    const visible = mode === 'edit' && v.z < 1 && Math.abs(v.x) < 0.96 && Math.abs(v.y) < 0.96;
+    el.style.display = visible ? '' : 'none';
+    el.style.transform = `translate(-50%,-50%) translate(${(v.x * 0.5 + 0.5) * innerWidth}px,${(-v.y * 0.5 + 0.5) * innerHeight}px)`;
+  }
+}
+
+function frameRoute() {
+  if (!lines.strokes.length) {
+    frameStart();
+    return;
+  }
+  let x0 = course.start.x, x1 = x0, y0 = course.start.y, y1 = y0;
+  for (const s of lines.strokes) for (const [x, y] of s.pts) {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  editCam.cx = (x0 + x1) / 2;
+  editCam.cy = (y0 + y1) / 2;
+  editCam.dist = clamp(Math.max((x1 - x0 + 18) / (2 * tan * (innerWidth / innerHeight)), (y1 - y0 + 28) / (2 * tan)), 30, 1800);
+}
+
+function frameStart() {
+  editCam.dist = 78;
+  const halfWidth = editCam.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * (innerWidth / innerHeight);
+  editCam.cx = course.start.x + Math.min(10, halfWidth * 0.45);
+  editCam.cy = course.start.y - 5;
+}
+
+const ray = new THREE.Raycaster();
+const ZPLANE = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+function screenToWorld(cx, cy) {
+  const ndc = new THREE.Vector2((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const p = new THREE.Vector3();
+  return ray.ray.intersectPlane(ZPLANE, p) ? p : null;
+}
+// screen->world using the *target* edit camera (stable while the camera eases)
+const auxCam = camera.clone();
+function screenToWorldTarget(cx, cy) {
+  const p = new THREE.Vector3(), l = new THREE.Vector3();
+  editCamPose(p, l, editCam);
+  auxCam.position.copy(p);
+  auxCam.aspect = camera.aspect;
+  auxCam.updateProjectionMatrix();
+  auxCam.lookAt(l);
+  auxCam.updateMatrixWorld();
+  const ndc = new THREE.Vector2((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, auxCam);
+  const out = new THREE.Vector3();
+  return ray.ray.intersectPlane(ZPLANE, out) ? out : null;
+}
+
+let drawing = null;
+let panning = null;
+let erasing = null;
+let spaceDown = false;
+let previewDirty = false;
+
+function snapStart(p) {
+  let best = null, bd = 14 * (2 * editCamS.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+  for (const pin of [course.start, course.finish]) {
+    const d = Math.hypot(pin.x - p.x, pin.y - p.y);
+    if (d < bd) { bd = d; best = [pin.x, pin.y]; }
+  }
+  for (const s of lines.strokes) {
+    for (const e of [s.pts[0], s.pts[s.pts.length - 1]]) {
+      const d = Math.hypot(e[0] - p.x, e[1] - p.y);
+      if (d < bd) { bd = d; best = e; }
+    }
+  }
+  return best ? [best[0], best[1]] : [p.x, p.y];
+}
+
+function routeSnapshot() {
+  return lines.strokes.map((s) => ({ type: s.type, pts: s.pts.map((p) => p.slice()) }));
+}
+
+function eraseAt(p, radius) {
+  const end = [p.x, p.y];
+  const changes = lines.strokes.map((stroke) => ({
+    stroke, fragments: erasePath(stroke.pts, erasing.previous, end, radius),
+  }));
+  erasing.previous = end;
+  if (!changes.some((change) => change.fragments !== null)) return;
+  if (!erasing.changed) {
+    history.push(routeSnapshot());
+    erasing.changed = true;
+  }
+  const ordered = [];
+  for (const { stroke, fragments } of changes) {
+    if (fragments === null) { ordered.push(stroke); continue; }
+    lines.removeStroke(stroke);
+    for (const pts of fragments) {
+      const fragment = lines.addStroke(stroke.type, pts, { raw: true, preserveDirection: true });
+      if (fragment) ordered.push(fragment);
+    }
+  }
+  lines.strokes = ordered;
+  rebuildCaps();
+  save();
+  audio.burst(900, 0.12, 0.12, 1);
+  updateHint();
+}
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => {
+  if (!$('help').classList.contains('hidden') || !$('results').classList.contains('hidden')) return;
+  audio.init();
+  canvas.setPointerCapture(e.pointerId);
+  if (mode === 'play' && e.button === 0 && race.pickAt(e.clientX, e.clientY)) return;
+  if (e.button === 1 || e.button === 2 || spaceDown || mode === 'play') {
+    panning = { x: e.clientX, y: e.clientY, cx: editCam.cx, cy: editCam.cy, ox: orbit.x, oy: orbit.y, yaw: orbit.yaw, pitch: orbit.pitch, pan: spaceDown };
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+  if (e.button !== 0) return;
+  const p = screenToWorld(e.clientX, e.clientY);
+  if (!p) return;
+  if (tool === 'eraser') {
+    const edge = screenToWorld(e.clientX + 13, e.clientY);
+    if (!edge) return;
+    erasing = { previous: [p.x, p.y], changed: false };
+    eraseAt(p, Math.hypot(edge.x - p.x, edge.y - p.y));
+    return;
+  }
+  drawing = { type: tool, pts: [snapStart(p)], shift: e.shiftKey };
+});
+canvas.addEventListener('pointermove', (e) => {
+  const ec = $('eraser-cursor');
+  ec.style.left = e.clientX + 'px';
+  ec.style.top = e.clientY + 'px';
+  if (panning) {
+    if (mode === 'edit') {
+      const k = (2 * editCam.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+      editCam.cx = panning.cx - (e.clientX - panning.x) * k;
+      editCam.cy = panning.cy + (e.clientY - panning.y) * k;
+    } else if (panning.pan) {
+      orbit.x = panning.ox - (e.clientX - panning.x) * playZoom * 0.065;
+      orbit.y = panning.oy + (e.clientY - panning.y) * playZoom * 0.065;
+    } else {
+      orbit.yaw = panning.yaw - (e.clientX - panning.x) * 0.006;
+      orbit.pitch = panning.pitch - (e.clientY - panning.y) * 0.004;
+    }
+    return;
+  }
+  if (erasing) {
+    const p = screenToWorld(e.clientX, e.clientY);
+    const edge = screenToWorld(e.clientX + 13, e.clientY);
+    if (p && edge) eraseAt(p, Math.hypot(edge.x - p.x, edge.y - p.y));
+    return;
+  }
+  if (!drawing) return;
+  const p = screenToWorld(e.clientX, e.clientY);
+  if (!p) return;
+  const pts = drawing.pts;
+  if (e.shiftKey) {
+    pts.length = 1;
+    pts.push([p.x, p.y]);
+  } else {
+    const last = pts[pts.length - 1];
+    if (Math.hypot(p.x - last[0], p.y - last[1]) > 0.3) { pts.push([p.x, p.y]); audio.draw(); }
+  }
+  previewDirty = true;
+  // auto-pan near the screen edges while drawing
+  const m = 70;
+  if (e.clientX > innerWidth - m) editCam.cx += editCam.dist * 0.012;
+  if (e.clientX < m) editCam.cx -= editCam.dist * 0.012;
+  if (e.clientY > innerHeight - 130) editCam.cy -= editCam.dist * 0.008;
+  if (e.clientY < 110) editCam.cy += editCam.dist * 0.008;
+});
+function endPointer() {
+  panning = null;
+  canvas.style.cursor = spaceDown ? 'grab' : mode === 'play' ? 'grab' : tool === 'eraser' ? 'none' : 'crosshair';
+  erasing = null;
+  if (!drawing) return;
+  const d = drawing;
+  drawing = null;
+  if (d.pts.length > 1) {
+    const last = d.pts[d.pts.length - 1];
+    d.pts[d.pts.length - 1] = snapStart({ x: last[0], y: last[1] });
+  }
+  lines.setPreview(null, []);
+  setPreviewCap(null, []);
+  let len = 0;
+  for (let i = 1; i < d.pts.length; i++) len += Math.hypot(d.pts[i][0] - d.pts[i - 1][0], d.pts[i][1] - d.pts[i - 1][1]);
+  if (len < 0.8) return;
+  const pts = d.pts.length === 2 ? resampleStraight(d.pts) : d.pts;
+  const before = routeSnapshot();
+  const st = lines.addStroke(d.type, pts, { raw: d.pts.length === 2 });
+  if (!st) return;
+  history.push(before);
+  rebuildCaps();
+  save();
+  audio.tone(660, 0.08, 'triangle', 0.06);
+  updateHint();
+}
+function resampleStraight([a, b]) {
+  const n = Math.max(2, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.6));
+  const out = [];
+  for (let i = 0; i <= n; i++) out.push([lerp(a[0], b[0], i / n), lerp(a[1], b[1], i / n)]);
+  return out;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const zoomGesture = e.ctrlKey || e.metaKey || (e.deltaMode === 1) || (Math.abs(e.deltaY) >= 50 && e.deltaX === 0 && Number.isInteger(e.deltaY) && !e.shiftKey);
+  if (mode === 'play') {
+    if (zoomGesture || Math.abs(e.deltaY) > Math.abs(e.deltaX)) playZoom = clamp(playZoom * Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), 0.35, 2.6);
+    return;
+  }
+  if (zoomGesture) {
+    const before = screenToWorldTarget(e.clientX, e.clientY);
+    editCam.dist = clamp(editCam.dist * Math.exp(e.deltaY * (e.ctrlKey ? 0.012 : 0.0018)), 14, 1800);
+    const after = screenToWorldTarget(e.clientX, e.clientY);
+    if (before && after) { editCam.cx += before.x - after.x; editCam.cy += before.y - after.y; }
+  } else {
+    const k = editCam.dist * 0.0016;
+    const dx = e.shiftKey ? e.deltaY : e.deltaX;
+    const dy = e.shiftKey ? 0 : e.deltaY;
+    editCam.cx += dx * k;
+    editCam.cy -= dy * k;
+  }
+  editCam.cx = clamp(editCam.cx, course.X0, course.X1);
+}, { passive: false });
+
+// touch pinch zoom
+const touches = new Map();
+let pinch = null;
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'touch') return;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 2) {
+    drawing = null; lines.setPreview(null, []); setPreviewCap(null, []);
+    const [a, b] = [...touches.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: editCam.dist, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, cx: editCam.cx, cy: editCam.cy };
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!touches.has(e.pointerId)) return;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && touches.size === 2) {
+    const [a, b] = [...touches.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (mode === 'play') { playZoom = clamp(playZoom * (pinch.d / d), 0.35, 2.6); pinch.d = d; return; }
+    editCam.dist = clamp(pinch.dist * (pinch.d / d), 14, 1800);
+    const k = (2 * editCam.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+    editCam.cx = pinch.cx - ((a.x + b.x) / 2 - pinch.mx) * k;
+    editCam.cy = pinch.cy + ((a.y + b.y) / 2 - pinch.my) * k;
+  }
+});
+const endTouch = (e) => { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; };
+canvas.addEventListener('pointerup', endTouch);
+canvas.addEventListener('pointercancel', endTouch);
+
+function undo() {
+  const h = history.pop();
+  if (!h) return;
+  lines.load(h);
+  rebuildCaps();
+  save();
+  audio.click();
+  updateHint();
+}
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => t.classList.remove('show'), 1600);
+}
+
+addEventListener('keydown', (e) => {
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable) return;
+  const k = e.key.toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); if (mode === 'edit') undo(); return; }
+  if (e.metaKey || e.ctrlKey) return;
+  if (k === ' ') {
+    e.preventDefault();
+    spaceDown = true;
+    canvas.style.cursor = panning ? 'grabbing' : 'grab';
+    return;
+  }
+  if (k === 'enter' && !e.repeat && $('help').classList.contains('hidden')) {
+    e.preventDefault(); togglePlay(); return;
+  }
+  if (k === 'escape') { if (!$('help').classList.contains('hidden')) closeHelp(); else if (mode === 'play') togglePlay(); return; }
+  if (k === 'c' && mode === 'play') { cycleCam(); return; }
+  if (k === 't') { toggleSlow(); return; }
+  if (k === 'm') { toggleMute(); return; }
+  if (k === 'n') { newMountain(); return; }
+  if (k === '?' || k === 'h') { toggleHelp(); return; }
+  if (k === 'r' && mode === 'play') { setMode('play'); return; }
+  if (mode !== 'edit') return;
+  if (k === 'f') { frameRoute(); return; }
+  const i = ['1', '2', '3', '4', '5'].indexOf(k);
+  if (i >= 0) setTool(TOOLS[i]);
+  if (k === 'e') setTool('eraser');
+  if (k === '=' || k === '+') editCam.dist = clamp(editCam.dist / 1.25, 14, 320);
+  if (k === '-' || k === '_') editCam.dist = clamp(editCam.dist * 1.25, 14, 1800);
+  if (k === 'arrowright') editCam.cx += editCam.dist * 0.15;
+  if (k === 'arrowleft') editCam.cx -= editCam.dist * 0.15;
+  if (k === 'arrowup') editCam.cy += editCam.dist * 0.1;
+  if (k === 'arrowdown') editCam.cy -= editCam.dist * 0.1;
+  if (k === 'home') frameStart();
+});
+addEventListener('keyup', (e) => {
+  if (e.code !== 'Space') return;
+  e.preventDefault();
+  spaceDown = false;
+  canvas.style.cursor = panning ? 'grabbing' : mode === 'play' ? 'grab' : tool === 'eraser' ? 'none' : 'crosshair';
+});
+addEventListener('blur', () => { spaceDown = false; endPointer(); touches.clear(); pinch = null; });
+
+function cycleCam() {
+  camMode = (camMode + 1) % camModes.length;
+  $('cam-label').textContent = camModes[camMode];
+  audio.click();
+}
+function toggleSlow() {
+  slowmo = !slowmo;
+  $('btn-slow').classList.toggle('on', slowmo);
+  $('btn-slow').setAttribute('aria-pressed', String(slowmo));
+  audio.click();
+}
+function toggleMute() {
+  audio.init();
+  audio.setMuted(!audio.muted);
+  $('btn-sound').classList.toggle('muted', audio.muted);
+  $('btn-sound').setAttribute('aria-label', audio.muted ? 'Unmute sound' : 'Mute sound');
+  localStorage.setItem('sledline:muted', audio.muted ? '1' : '');
+}
+function newMountain() {
+  audio.init();
+  loadMountain(1 + Math.floor(Math.random() * 99999));
+  toast(`Welcome to ${mountainName(seed)}!`);
+}
+function toggleHelp() { $('help').classList.toggle('hidden'); }
+function closeHelp() { $('help').classList.add('hidden'); localStorage.setItem('sledline:seenHelp', '1'); audio.init(); }
+
+$('btn-play').onclick = togglePlay;
+$('btn-undo').onclick = undo;
+$('btn-clear').onclick = () => {
+  if (!lines.strokes.length) return;
+  history.push(routeSnapshot());
+  lines.clear();
+  rebuildCaps();
+  save();
+  toast('Cleared — Ctrl+Z to undo');
+  updateHint();
+};
+$('btn-fit').onclick = frameRoute;
+$('btn-new').onclick = newMountain;
+$('btn-cam').onclick = cycleCam;
+$('btn-slow').onclick = toggleSlow;
+$('btn-sound').onclick = toggleMute;
+$('btn-help').onclick = toggleHelp;
+$('help-close').onclick = closeHelp;
+$('res-again').onclick = () => { audio.init(); setMode('play'); };
+$('res-edit').onclick = () => setMode('edit');
+const setRiders = (n) => {
+  riderCount = clamp(n, 1, 80);
+  $('r-count').textContent = riderCount;
+  localStorage.setItem('sledline:riders', String(riderCount));
+  sim.setCount(riderCount, seed);
+  race.assign(seed);
+  audio.click();
+};
+$('r-minus').onclick = () => setRiders(riderCount - (riderCount > 10 ? 5 : 1));
+$('r-plus').onclick = () => setRiders(riderCount + (riderCount >= 10 ? 5 : 1));
+$('r-count').textContent = riderCount;
+if (localStorage.getItem('sledline:muted')) {
+  audio.muted = true;
+  $('btn-sound').classList.add('muted');
+  $('btn-sound').setAttribute('aria-label', 'Unmute sound');
+}
+
+// ---------------------------------------------------------------------------
+// Resize & loop
+// ---------------------------------------------------------------------------
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  post.setSize(w, h, DPR);
+  const px = (h * DPR * 0.5) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  fx.material.uniforms.uScale.value = px;
+  glow.material.uniforms.uScale.value = px;
+  snowfall.material.uniforms.uScale.value = px * 0.006;
+}
+addEventListener('resize', resize);
+
+loadMountain(seed);
+setTool('static');
+resize();
+if (!localStorage.getItem('sledline:seenHelp') && !params.has('capture')) $('help').classList.remove('hidden');
+
+const clock = new THREE.Clock();
+let t = 0;
+let frame = 0;
+const STEP = 1 / 60;
+
+function tick() {
+  const rdt = Math.min(clock.getDelta(), 0.1);
+  t += rdt;
+  frame++;
+  if (previewDirty && drawing) {
+    previewDirty = false;
+    lines.setPreview(drawing.type, drawing.pts);
+    setPreviewCap(drawing.type, drawing.pts);
+  }
+  if (mode === 'play') {
+    const go = race.update(rdt, t, course.finishX);
+    if (run.pulse > 0) run.pulse -= rdt;
+    const ts = run.pulse > 0 ? 0.22 : slowmo ? 0.3 : 1;
+    if (go && !run.resultsShown) acc += rdt * ts;
+    let n = 0;
+    while (acc >= STEP && n < 6) {
+      sim.step(STEP);
+      acc -= STEP;
+      n++;
+      run.time += STEP;
+    }
+    riderFx(rdt * ts);
+    if (frame % 3 === 0) painter.texture.needsUpdate = true;
+    if (!run.resultsShown) {
+      if (sim.allDone || run.time > 95) {
+        run.endTimer += rdt;
+        if (run.endTimer > 1.2) showResults();
+      }
+    }
+  } else {
+    audio.ambience(0, 0, 0);
+  }
+  for (const r of sim.riders) r.syncModel(t, rdt);
+  fx.update(rdt * (slowmo && mode === 'play' ? 0.3 : 1));
+  glow.update(rdt * (slowmo && mode === 'play' ? 0.3 : 1));
+  updateStars(t, rdt);
+  lines.update(t);
+  courseScene.crowd.update(t, rdt);
+  const pen = courseScene.flags.userData.pennants;
+  if (pen) pen.material.emissiveIntensity = 0;
+  updateCamera(rdt);
+  updateRoutePins();
+  snowfall.update(rdt, t, mode === 'play' ? focus : camLook);
+  updatePopups(rdt);
+  updateHud();
+  post.composer.render(rdt);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// test hooks
+window.__sledline = { sim, race, lines, camera, get course() { return course; }, get world() { return world; }, setMode, loadMountain, rebuildCaps, save, run, get camMode() { return camMode; }, set camMode(v) { camMode = v; }, editCam, set playZoom(v) { playZoom = v; } };
