@@ -14,7 +14,18 @@ import { mountainName, clamp, lerp } from './rng.js';
 const params = new URLSearchParams(location.search);
 const app = document.getElementById('app');
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: params.has('capture') });
-const DPR = Math.min(window.devicePixelRatio || 1, 1.75);
+// Phones and tablets start a notch down and step further if a race can't hold its frame rate.
+const COARSE = matchMedia('(pointer: coarse)').matches;
+const QUALITY = [
+  { dpr: 1.75, ao: true, shadow: 4096 },
+  { dpr: 1.6, ao: false, shadow: 2048 },
+  { dpr: 1.25, ao: false, shadow: 2048 },
+  { dpr: 1, ao: false, shadow: 1024 },
+];
+let quality = COARSE ? 1 : 0;
+let slowFrames = 0; // seconds spent under ~42fps
+let settle = 1.5; // ignore the hitch when a race is being set up
+let DPR = Math.min(window.devicePixelRatio || 1, QUALITY[quality].dpr);
 renderer.setPixelRatio(DPR);
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
@@ -65,7 +76,7 @@ scene.add(hemi);
 const SUN_DIR = new THREE.Vector3(-0.62, 0.52, 0.48).normalize();
 const sun = new THREE.DirectionalLight('#fff3e2', 4.2);
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.mapSize.setScalar(QUALITY[quality].shadow);
 const SH = 70;
 Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 1, far: 400 });
 sun.shadow.bias = -0.0003;
@@ -76,6 +87,7 @@ scene.add(sun, sun.target);
 const clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1000);
 
 const post = makeComposer(renderer, scene, camera);
+post.ao.enabled = QUALITY[quality].ao;
 const fx = new Particles(5000, false);
 const glow = new Particles(1500, true);
 const snowfall = new Snowfall(1600);
@@ -229,25 +241,35 @@ function strip(pts, w, z) {
   g.setIndex(idx);
   return g;
 }
+let capScale = 1; // lines never get thinner than ~3px, however far out you zoom
 function capFor(type, pts) {
   const g = new THREE.Group();
   if (pts.length < 2) return g;
-  const outer = new THREE.Mesh(strip(pts, 0.19, 0.05), capEdge);
-  const inner = new THREE.Mesh(strip(pts, 0.12, 0.07), capMats[type]);
+  const outer = new THREE.Mesh(strip(pts, 0.19 * capScale, 0.05), capEdge);
+  const inner = new THREE.Mesh(strip(pts, 0.12 * capScale, 0.07), capMats[type]);
   for (const d of [pts[0], pts[pts.length - 1]]) {
-    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.3, 16), capEdge);
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.3 * capScale, 16), capEdge);
     dot.position.set(d[0], d[1], 0.06);
-    const dot2 = new THREE.Mesh(new THREE.CircleGeometry(0.18, 16), capMats[type]);
+    const dot2 = new THREE.Mesh(new THREE.CircleGeometry(0.18 * capScale, 16), capMats[type]);
     dot2.position.set(d[0], d[1], 0.08);
     g.add(dot, dot2);
   }
   g.add(outer, inner);
+  // layered by draw order: zoomed out, the depth buffer can't separate outline from colour
+  for (const m of g.children) m.renderOrder = m.material === capEdge ? 5 : 6;
   return g;
 }
 function rebuildCaps() {
   capStrips.children.forEach(disposeTree);
   capStrips.clear();
   for (const s of lines.strokes) capStrips.add(capFor(s.type, s.pts));
+}
+function updateCapScale() {
+  const want = Math.max(1, (metresPerPixel(editCamS.dist) * (touchMode ? 2.6 : 1.7)) / 0.19);
+  if (Math.abs(want / capScale - 1) < 0.12) return;
+  capScale = want;
+  rebuildCaps();
+  previewDirty = true;
 }
 let previewCap = null;
 function setPreviewCap(type, pts) {
@@ -285,6 +307,9 @@ function setMode(m, instant) {
   }
   mode = m;
   const playing = m === 'play';
+  document.body.classList.toggle('playing', playing);
+  slowFrames = 0;
+  settle = 1.5;
   document.getElementById('toolbar').classList.toggle('playing', playing);
   document.getElementById('playbar').classList.toggle('hidden', !playing);
   const btn = document.getElementById('btn-play');
@@ -345,15 +370,18 @@ function computePlayCam(dt, snap) {
     focus.lerp(L, k);
   }
   let pos, look;
-  const z = playZoom;
+  let z = playZoom;
   if (camMode === 0) {
-    pos = _tmpV.set(focus.x - 32 * z, focus.y + 56 * z, focus.z * 0.25 + 64 * z);
-    look = new THREE.Vector3(focus.x + 8, focus.y - 2, focus.z * 0.25);
+    // upright screens swing round behind the pack, so the run fills the tall frame
+    const up = clamp((1.15 - camera.aspect) / 0.6, 0, 1);
+    if (innerHeight < 500) z *= 0.68; // a phone on its side is tiny, so get closer
+    pos = _tmpV.set(focus.x - lerp(32, 66, up) * z, focus.y + lerp(56, 50, up) * z, focus.z * 0.25 + lerp(64, 30, up) * z);
+    look = new THREE.Vector3(focus.x + lerp(8, 13, up), focus.y - lerp(2, 5, up), focus.z * 0.25);
   } else if (camMode === 1) {
     pos = _tmpV.set(focus.x - 17 * z, focus.y + 8.5 * z, focus.z * 0.7);
     look = new THREE.Vector3(focus.x + 10, focus.y - 1.5, focus.z * 0.8);
   } else if (camMode === 2) {
-    pos = _tmpV.set(focus.x + 2, focus.y + 5 * z, 46 * z);
+    pos = _tmpV.set(focus.x + 2, focus.y + 5 * z, 46 * z * clamp(1.1 / camera.aspect, 1, 2.2));
     look = new THREE.Vector3(focus.x + 4, focus.y, 0);
   } else {
     const cx = lerp(focus.x, course.L * 0.5, 0.75);
@@ -410,12 +438,13 @@ function updateCamera(dt) {
   scene.background = reveal < 0.02 ? new THREE.Color('#e3ebef') : HORIZON;
   sky.visible = reveal > 0.02;
   capStrips.visible = reveal < 0.5;
+  for (const m of [capEdge, ...Object.values(capMats)]) m.depthTest = reveal > 0.02;
   // shadow camera follows the action
   const sc = mode === 'play' ? focus : look;
   sun.target.position.copy(sc);
   sun.position.copy(sc).addScaledVector(SUN_DIR, 160);
   // texel snapping to avoid shimmering
-  const texel = (2 * SH) / 4096;
+  const texel = (2 * SH) / sun.shadow.mapSize.x;
   sun.position.x = Math.round(sun.position.x / texel) * texel;
   sun.target.position.x = sun.position.x - SUN_DIR.x * 160;
   sky.position.copy(camera.position);
@@ -484,8 +513,10 @@ function showResults() {
   $('res-crash').textContent = run.crashes;
   $('res-score').textContent = sc;
   $('results').classList.remove('hidden');
+  $('results').scrollTop = 0;
+  document.body.classList.add('results');
 }
-function hideResults() { $('results').classList.add('hidden'); }
+function hideResults() { $('results').classList.add('hidden'); document.body.classList.remove('results'); }
 
 // ---------------------------------------------------------------------------
 // Popups (DOM text attached to world points)
@@ -555,6 +586,7 @@ sim.on((type, r, a) => {
       audio.crash();
       snowBurst(p, 26, 4.5, 0.6);
       popup(pick(CRASH_WORDS), p, '#e2463b');
+      if (r === race.pickRider) buzz(60);
       break;
     case 'fall':
       popup('Off course', p, '#2f6fd6');
@@ -570,6 +602,7 @@ sim.on((type, r, a) => {
         if (place === 1) {
           race.showBanner(r);
           run.pulse = 1.6;
+          buzz(r === race.pickRider ? [30, 40, 30, 40, 60] : 25);
           confetti(course.finishX + 4, p.y, p.z, 90);
           if (r === race.pickRider) { audio.star(); }
         } else if (place <= 3 || r === race.pickRider) popup(`${r.name} · ${place === 2 ? '2nd' : place === 3 ? '3rd' : '#' + place}`, p, '#506a79');
@@ -709,7 +742,7 @@ function setTool(k) {
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', String(active));
   }
-  $('eraser-cursor').style.display = k === 'eraser' && mode === 'edit' ? 'block' : 'none';
+  $('eraser-cursor').style.display = k === 'eraser' && mode === 'edit' && !touchMode ? 'block' : 'none';
   canvas.style.cursor = k === 'eraser' ? 'none' : 'crosshair';
   updateHint();
   audio.click();
@@ -720,10 +753,12 @@ function updateHint() {
   const n = lines.strokes.length;
   const connected = lines.strokes.some((s) => s.pts.some(([x, y]) => Math.hypot(x - course.start.x, y - course.start.y) < 1.2));
   $('hint').innerHTML = n === 0
-    ? '<b>Start at the blue point.</b> Only your lines carry the riders.'
+    ? touchMode
+      ? '<b>Draw from the blue point.</b> Hold near the edge to keep going.'
+      : '<b>Start at the blue point.</b> Only your lines carry the riders.'
     : tool === 'eraser' ? 'Drag across a line to erase a section.'
       : !connected ? '<b>Connect your route to the blue start point.</b> Endpoints snap together.'
-        : `<b>${t.label}</b> · ${t.hint} <span class="dim">· F to fit route</span>`;
+        : `<b>${t.label}</b> · ${t.hint}${touchMode ? '' : ' <span class="dim">· F to fit route</span>'}`;
 }
 
 function updateRoutePins() {
@@ -748,16 +783,22 @@ function frameRoute() {
     y0 = Math.min(y0, y); y1 = Math.max(y1, y);
   }
   const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  // fit inside the space the header and toolbar leave free, not the whole screen
+  const top = touchMode ? 92 : 0;
+  const bottom = touchMode ? innerHeight - $('toolbar').offsetTop + 8 : 0;
+  const free = Math.max(0.3, (innerHeight - top - bottom) / innerHeight);
+  editCam.dist = clamp(Math.max(Math.max(x1 - x0 + 18, (x1 - x0) / clamp(1 - 76 / innerWidth, 0.5, 1)) / (2 * tan * (innerWidth / innerHeight)), (y1 - y0 + 28) / (2 * tan * free)), 30, 1800);
   editCam.cx = (x0 + x1) / 2;
-  editCam.cy = (y0 + y1) / 2;
-  editCam.dist = clamp(Math.max((x1 - x0 + 18) / (2 * tan * (innerWidth / innerHeight)), (y1 - y0 + 28) / (2 * tan)), 30, 1800);
+  editCam.cy = (y0 + y1) / 2 + ((top - bottom) / 2) * metresPerPixel(editCam.dist);
 }
 
 function frameStart() {
-  editCam.dist = 78;
-  const halfWidth = editCam.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * (innerWidth / innerHeight);
-  editCam.cx = course.start.x + Math.min(10, halfWidth * 0.45);
-  editCam.cy = course.start.y - 5;
+  const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const aspect = innerWidth / innerHeight;
+  // narrow screens pull back until there's a useful stretch of mountain to draw across
+  editCam.dist = Math.max(78, (innerWidth < 700 ? 46 : 60) / (2 * tan * aspect));
+  editCam.cx = course.start.x + Math.min(aspect < 1 ? 14 : 10, editCam.dist * tan * aspect * 0.5);
+  editCam.cy = course.start.y - editCam.dist * 0.064;
 }
 
 const ray = new THREE.Raycaster();
@@ -784,6 +825,23 @@ function screenToWorldTarget(cx, cy) {
   return ray.ray.intersectPlane(ZPLANE, out) ? out : null;
 }
 
+const metresPerPixel = (dist) => (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+
+// Touch or mouse: follows whatever was used last, so an iPad with a trackpad gets both
+let touchMode = COARSE;
+document.body.classList.toggle('touch', touchMode);
+function setTouchMode(on) {
+  if (on === touchMode) return;
+  touchMode = on;
+  document.body.classList.toggle('touch', on);
+  $('eraser-cursor').style.display = !on && tool === 'eraser' && mode === 'edit' ? 'block' : 'none';
+  updateHint();
+}
+const snapPx = () => (touchMode ? 28 : 14);
+const erasePx = () => (touchMode ? 22 : 13);
+let penSeen = false; // once a stylus is used, it draws and fingers pan
+function buzz(p) { if (touchMode && !audio.muted) navigator.vibrate?.(p); }
+
 let drawing = null;
 let panning = null;
 let erasing = null;
@@ -791,7 +849,7 @@ let spaceDown = false;
 let previewDirty = false;
 
 function snapStart(p) {
-  let best = null, bd = 14 * (2 * editCamS.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+  let best = null, bd = snapPx() * metresPerPixel(editCamS.dist);
   for (const pin of [course.start, course.finish]) {
     const d = Math.hypot(pin.x - p.x, pin.y - p.y);
     if (d < bd) { bd = d; best = [pin.x, pin.y]; }
@@ -837,35 +895,64 @@ function eraseAt(p, radius) {
 }
 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+const touches = new Map();
+let pinch = null;
+
 canvas.addEventListener('pointerdown', (e) => {
   if (!$('help').classList.contains('hidden') || !$('results').classList.contains('hidden')) return;
   audio.init();
+  setTouchMode(e.pointerType !== 'mouse');
+  if (e.pointerType === 'pen') penSeen = true;
+  if (e.pointerType === 'touch') {
+    if (drawing?.pen || erasing?.pen) return; // palm resting while the stylus works
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 2) startPinch();
+    if (touches.size > 1) return;
+  }
   canvas.setPointerCapture(e.pointerId);
-  if (mode === 'play' && e.button === 0 && race.pickAt(e.clientX, e.clientY)) return;
-  if (e.button === 1 || e.button === 2 || spaceDown || mode === 'play') {
-    panning = { x: e.clientX, y: e.clientY, cx: editCam.cx, cy: editCam.cy, ox: orbit.x, oy: orbit.y, yaw: orbit.yaw, pitch: orbit.pitch, pan: spaceDown };
+  if (mode === 'play' && e.button === 0 && race.pickAt(e.clientX, e.clientY)) { buzz(12); return; }
+  if (e.button === 1 || e.button === 2 || spaceDown || mode === 'play' || (penSeen && e.pointerType === 'touch')) {
+    panning = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: editCam.cx, cy: editCam.cy, ox: orbit.x, oy: orbit.y, yaw: orbit.yaw, pitch: orbit.pitch, pan: spaceDown };
     canvas.style.cursor = 'grabbing';
     return;
   }
   if (e.button !== 0) return;
   const p = screenToWorld(e.clientX, e.clientY);
   if (!p) return;
+  const pen = e.pointerType === 'pen';
   if (tool === 'eraser') {
-    const edge = screenToWorld(e.clientX + 13, e.clientY);
-    if (!edge) return;
-    erasing = { previous: [p.x, p.y], changed: false };
-    eraseAt(p, Math.hypot(edge.x - p.x, edge.y - p.y));
+    erasing = { id: e.pointerId, pen, t0: e.timeStamp, x0: e.clientX, y0: e.clientY, moved: false, previous: [p.x, p.y], changed: false };
+    moveEraserCursor(e);
+    if (touchMode) $('eraser-cursor').style.display = 'block';
+    eraseAt(p, erasePx() * metresPerPixel(editCamS.dist));
     return;
   }
-  drawing = { type: tool, pts: [snapStart(p)], shift: e.shiftKey };
+  const first = snapStart(p);
+  if (first[0] !== p.x || first[1] !== p.y) buzz(8);
+  drawing = {
+    id: e.pointerId, pen, type: tool, pts: [first], t0: e.timeStamp,
+    x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, // finger now / at the start
+    hx: e.clientX, hy: e.clientY, held: 0, // where it last rested, and for how long
+    shift: e.shiftKey, straight: false, scrolled: false, armed: {},
+  };
+  document.body.classList.add('drawing');
 });
-canvas.addEventListener('pointermove', (e) => {
+
+function moveEraserCursor(e) {
   const ec = $('eraser-cursor');
   ec.style.left = e.clientX + 'px';
   ec.style.top = e.clientY + 'px';
+}
+
+canvas.addEventListener('pointermove', (e) => {
+  if (touches.has(e.pointerId)) {
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) { movePinch(); return; }
+  }
   if (panning) {
+    if (e.pointerId !== panning.id) return;
     if (mode === 'edit') {
-      const k = (2 * editCam.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
+      const k = metresPerPixel(editCam.dist);
       editCam.cx = panning.cx - (e.clientX - panning.x) * k;
       editCam.cy = panning.cy + (e.clientY - panning.y) * k;
     } else if (panning.pan) {
@@ -878,32 +965,106 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
   if (erasing) {
+    if (e.pointerId !== erasing.id) return;
+    moveEraserCursor(e);
+    if (Math.hypot(e.clientX - erasing.x0, e.clientY - erasing.y0) > 24) erasing.moved = true;
     const p = screenToWorld(e.clientX, e.clientY);
-    const edge = screenToWorld(e.clientX + 13, e.clientY);
-    if (p && edge) eraseAt(p, Math.hypot(edge.x - p.x, edge.y - p.y));
+    if (p) eraseAt(p, erasePx() * metresPerPixel(editCamS.dist));
     return;
   }
-  if (!drawing) return;
-  const p = screenToWorld(e.clientX, e.clientY);
+  if (e.pointerType === 'mouse') moveEraserCursor(e);
+  if (!drawing || e.pointerId !== drawing.id) return;
+  drawing.x = e.clientX;
+  drawing.y = e.clientY;
+  drawing.shift = e.shiftKey;
+  extendStroke();
+});
+
+// add the finger's current world position to the stroke
+function extendStroke() {
+  const p = screenToWorld(drawing.x, drawing.y);
   if (!p) return;
   const pts = drawing.pts;
-  if (e.shiftKey) {
+  if (drawing.shift || drawing.straight) {
     pts.length = 1;
     pts.push([p.x, p.y]);
   } else {
     const last = pts[pts.length - 1];
-    if (Math.hypot(p.x - last[0], p.y - last[1]) > 0.3) { pts.push([p.x, p.y]); audio.draw(); }
+    if (Math.hypot(p.x - last[0], p.y - last[1]) <= 0.3) return;
+    pts.push([p.x, p.y]);
+    audio.draw();
   }
   previewDirty = true;
-  // auto-pan near the screen edges while drawing
-  const m = 70;
-  if (e.clientX > innerWidth - m) editCam.cx += editCam.dist * 0.012;
-  if (e.clientX < m) editCam.cx -= editCam.dist * 0.012;
-  if (e.clientY > innerHeight - 130) editCam.cy -= editCam.dist * 0.008;
-  if (e.clientY < 110) editCam.cy += editCam.dist * 0.008;
-});
+}
+
+// Runs every frame while drawing. Near an edge the mountain scrolls under a still
+// finger, faster the closer you get, so one stroke can run from start to finish.
+function updateDrawing(dt) {
+  const d = drawing;
+  const W = innerWidth, H = innerHeight;
+  const zone = touchMode
+    ? { x: clamp(W * 0.22, 60, 130), t: clamp(H * 0.14, 52, 120), b: clamp(H * 0.17, 60, 170) }
+    : { x: 70, t: 110, b: 130 };
+  // an edge only pulls once you've left it or pushed towards it, so a stroke can start there
+  const pull = (key, depth, towards) => {
+    if (depth <= 0 || towards > 22) d.armed[key] = true;
+    return d.armed[key] ? clamp(depth, 0, 1) ** 1.4 : 0;
+  };
+  const right = pull('r', (d.x - (W - zone.x)) / zone.x, d.x - d.x0);
+  const left = pull('l', (zone.x - d.x) / zone.x, d.x0 - d.x);
+  const up = pull('u', (zone.t - d.y) / zone.t, d.y0 - d.y);
+  const down = pull('d', (d.y - (H - zone.b)) / zone.b, d.y - d.y0);
+  const k = metresPerPixel(editCam.dist);
+  const p = screenToWorld(d.x, d.y);
+  if (!p) return;
+  let vx = (right - left) * Math.min(44, W * k * 0.85);
+  let vy = (up - down) * Math.min(34, H * k * 0.6);
+  const togo = course.finish.x - p.x;
+  if (vx > 0) {
+    // past the arch there's nothing left to draw
+    if (togo < 0) vx *= clamp(1 + togo / 8, 0, 1);
+    // drift downhill with the mountain so holding still follows its slope,
+    // and bend towards the finish over the last stretch
+    const slope = togo > 0 && togo < 70
+      ? clamp((course.finish.y - p.y) / Math.max(togo, 2), -1.2, 0.5)
+      : (course.baseAt(p.x + 12) - course.baseAt(p.x - 12)) / 24;
+    vy += slope * vx;
+  }
+  if (vx || vy) {
+    editCam.cx = clamp(editCam.cx + vx * dt, course.X0, course.X1);
+    editCam.cy += vy * dt;
+    d.scrolled = true;
+    extendStroke();
+    const label = togo > 1 ? `<b>${Math.round(togo)} m</b> to the finish` : '<b>At the finish</b>';
+    if (d.label !== label) $('hint').innerHTML = d.label = label;
+    if (touchMode && d.pts.length > 8 && Math.hypot(togo, course.finish.y - p.y) < snapPx() * k) {
+      endPointer();
+      buzz([15, 40, 30]);
+      audio.star();
+      toast('Connected to the finish. Ready to ride.');
+    }
+    return;
+  }
+  // rest at the end of a nearly straight stroke to make it ruler-straight (touch has no Shift)
+  if (!touchMode || d.straight || d.scrolled) return;
+  if (Math.hypot(d.x - d.hx, d.y - d.hy) > 5) { d.hx = d.x; d.hy = d.y; d.held = 0; return; }
+  d.held += dt;
+  if (d.held < 0.45 || Math.hypot(d.x - d.x0, d.y - d.y0) < 50) return;
+  d.held = 0;
+  const [ax, ay] = d.pts[0];
+  const len = Math.hypot(p.x - ax, p.y - ay);
+  const bow = Math.max(...d.pts.map(([x, y]) => Math.abs((x - ax) * (p.y - ay) - (y - ay) * (p.x - ax)) / len));
+  if (bow > len * 0.1) return;
+  d.straight = true;
+  buzz(12);
+  audio.click();
+  extendStroke();
+}
+
 function endPointer() {
   panning = null;
+  if (erasing && touchMode) $('eraser-cursor').style.display = 'none';
+  document.body.classList.remove('drawing');
   canvas.style.cursor = spaceDown ? 'grab' : mode === 'play' ? 'grab' : tool === 'eraser' ? 'none' : 'crosshair';
   erasing = null;
   if (!drawing) return;
@@ -917,11 +1078,11 @@ function endPointer() {
   setPreviewCap(null, []);
   let len = 0;
   for (let i = 1; i < d.pts.length; i++) len += Math.hypot(d.pts[i][0] - d.pts[i - 1][0], d.pts[i][1] - d.pts[i - 1][1]);
-  if (len < 0.8) return;
+  if (len < 0.8) { updateHint(); return; }
   const pts = d.pts.length === 2 ? resampleStraight(d.pts) : d.pts;
   const before = routeSnapshot();
   const st = lines.addStroke(d.type, pts, { raw: d.pts.length === 2 });
-  if (!st) return;
+  if (!st) { updateHint(); return; }
   history.push(before);
   rebuildCaps();
   save();
@@ -934,8 +1095,19 @@ function resampleStraight([a, b]) {
   for (let i = 0; i <= n; i++) out.push([lerp(a[0], b[0], i / n), lerp(a[1], b[1], i / n)]);
   return out;
 }
-canvas.addEventListener('pointerup', endPointer);
-canvas.addEventListener('pointercancel', endPointer);
+function releasePointer(e) {
+  touches.delete(e.pointerId);
+  if (touches.size < 2) pinch = null;
+  const active = drawing || erasing || panning;
+  if (active && active.id !== e.pointerId) return; // some other finger lifted
+  endPointer();
+}
+canvas.addEventListener('pointerup', releasePointer);
+canvas.addEventListener('pointercancel', releasePointer);
+// iOS only lets sound start from a completed tap, and suspends it in the background
+addEventListener('pointerup', () => { if (audio.ctx) audio.init(); });
+// stop Safari zooming the page itself when a pinch lands on the controls
+addEventListener('gesturestart', (e) => e.preventDefault());
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -959,34 +1131,43 @@ canvas.addEventListener('wheel', (e) => {
   editCam.cx = clamp(editCam.cx, course.X0, course.X1);
 }, { passive: false });
 
-// touch pinch zoom
-const touches = new Map();
-let pinch = null;
-canvas.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'touch') return;
-  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (touches.size === 2) {
-    drawing = null; lines.setPreview(null, []); setPreviewCap(null, []);
-    const [a, b] = [...touches.values()];
-    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: editCam.dist, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, cx: editCam.cx, cy: editCam.cy };
+// Two fingers: pan and zoom together. The spot between your fingers stays between them.
+function pinchState() {
+  const [a, b] = [...touches.values()];
+  return { d: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+function startPinch() {
+  // A second finger straight away means "pinch", so drop the accidental mark.
+  // Later on it's a stray touch, so keep what's been drawn.
+  const early = (g) => performance.now() - g.t0 < 250;
+  if (drawing && (early(drawing) || Math.hypot(drawing.x - drawing.x0, drawing.y - drawing.y0) < 30)) {
+    drawing = null;
+    setPreviewCap(null, []);
+    lines.setPreview(null, []);
+    updateHint();
   }
-});
-canvas.addEventListener('pointermove', (e) => {
-  if (!touches.has(e.pointerId)) return;
-  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pinch && touches.size === 2) {
-    const [a, b] = [...touches.values()];
-    const d = Math.hypot(a.x - b.x, a.y - b.y);
-    if (mode === 'play') { playZoom = clamp(playZoom * (pinch.d / d), 0.35, 2.6); pinch.d = d; return; }
-    editCam.dist = clamp(pinch.dist * (pinch.d / d), 14, 1800);
-    const k = (2 * editCam.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / innerHeight;
-    editCam.cx = pinch.cx - ((a.x + b.x) / 2 - pinch.mx) * k;
-    editCam.cy = pinch.cy + ((a.y + b.y) / 2 - pinch.my) * k;
+  if (erasing?.changed && (early(erasing) || !erasing.moved)) undo();
+  endPointer();
+  const s = pinchState();
+  const k = metresPerPixel(editCam.dist);
+  pinch = {
+    ...s, dist: editCam.dist, zoom: playZoom, ox: orbit.x, oy: orbit.y,
+    wx: editCam.cx + (s.x - innerWidth / 2) * k, wy: editCam.cy - (s.y - innerHeight / 2) * k,
+  };
+}
+function movePinch() {
+  const s = pinchState();
+  if (mode === 'play') {
+    playZoom = clamp(pinch.zoom * (pinch.d / s.d), 0.35, 2.6);
+    orbit.x = pinch.ox - (s.x - pinch.x) * playZoom * 0.09;
+    orbit.y = pinch.oy + (s.y - pinch.y) * playZoom * 0.09;
+    return;
   }
-});
-const endTouch = (e) => { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; };
-canvas.addEventListener('pointerup', endTouch);
-canvas.addEventListener('pointercancel', endTouch);
+  editCam.dist = clamp(pinch.dist * (pinch.d / s.d), 14, 1800);
+  const k = metresPerPixel(editCam.dist);
+  editCam.cx = clamp(pinch.wx - (s.x - innerWidth / 2) * k, course.X0, course.X1);
+  editCam.cy = pinch.wy + (s.y - innerHeight / 2) * k;
+}
 
 function undo() {
   const h = history.pop();
@@ -998,12 +1179,19 @@ function undo() {
   updateHint();
 }
 
-function toast(msg) {
+function toast(msg, action, run) {
   const t = $('toast');
   t.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action;
+    b.onclick = () => { t.classList.remove('show'); run(); };
+    t.appendChild(b);
+  }
+  t.classList.toggle('actionable', !!action);
   t.classList.add('show');
   clearTimeout(toast.h);
-  toast.h = setTimeout(() => t.classList.remove('show'), 1600);
+  toast.h = setTimeout(() => t.classList.remove('show'), action ? 6000 : 1900);
 }
 
 addEventListener('keydown', (e) => {
@@ -1050,6 +1238,8 @@ addEventListener('blur', () => { spaceDown = false; endPointer(); touches.clear(
 
 function cycleCam() {
   camMode = (camMode + 1) % camModes.length;
+  playZoom = 1;
+  Object.assign(orbit, { yaw: 0, pitch: 0, x: 0, y: 0 });
   $('cam-label').textContent = camModes[camMode];
   audio.click();
 }
@@ -1068,8 +1258,11 @@ function toggleMute() {
 }
 function newMountain() {
   audio.init();
+  const previous = lines.strokes.length ? seed : 0;
   loadMountain(1 + Math.floor(Math.random() * 99999));
-  toast(`Welcome to ${mountainName(seed)}!`);
+  const welcome = `Welcome to ${mountainName(seed)}!`;
+  if (previous) toast(welcome, 'Go back', () => loadMountain(previous)); // easy to hit by mistake, and your route is on the old one
+  else toast(welcome);
 }
 function toggleHelp() { $('help').classList.toggle('hidden'); }
 function closeHelp() { $('help').classList.add('hidden'); localStorage.setItem('sledline:seenHelp', '1'); audio.init(); }
@@ -1082,7 +1275,7 @@ $('btn-clear').onclick = () => {
   lines.clear();
   rebuildCaps();
   save();
-  toast('Cleared — Ctrl+Z to undo');
+  toast('Route cleared.', 'Undo', undo);
   updateHint();
 };
 $('btn-fit').onclick = frameRoute;
@@ -1114,8 +1307,14 @@ if (localStorage.getItem('sledline:muted')) {
 // ---------------------------------------------------------------------------
 // Resize & loop
 // ---------------------------------------------------------------------------
+let portrait = innerWidth < innerHeight;
 function resize() {
   const w = innerWidth, h = innerHeight;
+  if (course && portrait !== w < h) {
+    portrait = w < h;
+    endPointer();
+    frameRoute();
+  }
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -1137,13 +1336,36 @@ let t = 0;
 let frame = 0;
 const STEP = 1 / 60;
 
+function setQuality(q) {
+  quality = q;
+  DPR = Math.min(window.devicePixelRatio || 1, QUALITY[q].dpr);
+  renderer.setPixelRatio(DPR);
+  post.ao.enabled = QUALITY[q].ao;
+  if (sun.shadow.mapSize.x !== QUALITY[q].shadow) {
+    sun.shadow.mapSize.setScalar(QUALITY[q].shadow);
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  }
+  resize();
+}
+function watchFrameRate(dt) {
+  if (!COARSE || mode !== 'play' || dt > 0.25 || quality >= QUALITY.length - 1) return;
+  if (settle > 0) { settle -= dt; return; }
+  slowFrames = clamp(slowFrames + (dt > 0.024 ? dt : -dt), 0, 5);
+  if (slowFrames > 1) { slowFrames = 0; settle = 0.5; setQuality(quality + 1); }
+}
+
 function tick() {
-  const rdt = Math.min(clock.getDelta(), 0.1);
+  const raw = clock.getDelta();
+  watchFrameRate(raw);
+  const rdt = Math.min(raw, 0.1);
   t += rdt;
   frame++;
+  if (drawing) updateDrawing(rdt);
+  if (mode === 'edit') updateCapScale();
   if (previewDirty && drawing) {
     previewDirty = false;
-    lines.setPreview(drawing.type, drawing.pts);
+    if (lines.group.visible) lines.setPreview(drawing.type, drawing.pts);
     setPreviewCap(drawing.type, drawing.pts);
   }
   if (mode === 'play') {
@@ -1188,4 +1410,4 @@ function tick() {
 requestAnimationFrame(tick);
 
 // test hooks
-window.__sledline = { sim, race, lines, camera, get course() { return course; }, get world() { return world; }, setMode, loadMountain, rebuildCaps, save, run, get camMode() { return camMode; }, set camMode(v) { camMode = v; }, editCam, set playZoom(v) { playZoom = v; } };
+window.__sledline = { sim, race, lines, camera, get course() { return course; }, get world() { return world; }, setMode, loadMountain, rebuildCaps, save, run, get camMode() { return camMode; }, set camMode(v) { camMode = v; }, editCam, get playZoom() { return playZoom; }, set playZoom(v) { playZoom = v; }, get quality() { return quality; }, setQuality, post, renderer, sun, painter: () => painter };

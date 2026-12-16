@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Sledline" />
     <meta name="theme-color" content="#e7edf0" />
     <title>Sledline — draw the descent</title>
     <link rel="stylesheet" href="/src/style.css" />
@@ -63,7 +66,7 @@
 
     <div id="playbar" class="glass hidden">
       <button class="chip" id="btn-cam" title="Camera (C)"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3" /></svg><span id="cam-label">Cinematic</span></button>
-      <button class="chip" id="btn-slow" title="Slow motion (T)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 5v14M11 5v14M16 5l6 7-6 7Z" /></svg>Slow motion</button>
+      <button class="chip" id="btn-slow" title="Slow motion (T)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 5v14M11 5v14M16 5l6 7-6 7Z" /></svg><span>Slow<span class="wide"> motion</span></span></button>
     </div>
 
     <div id="corner" class="glass">
@@ -80,7 +83,7 @@
       <ol>
         <li>Begin at the <b>blue start point</b>. Your line becomes a 10-metre-wide run. The open lane has no preset track.</li>
         <li>Build curves, jumps and connections to the finish. Endpoints snap together; gaps are real gaps.</li>
-        <li>Press <kbd>Enter</kbd> to race. Choose a rider during the countdown and follow their run.</li>
+        <li><span class="for-mouse">Press <kbd>Enter</kbd> to race.</span><span class="for-touch">Tap <b>Ride</b> to race.</span> Choose a rider during the countdown and follow their run.</li>
       </ol>
       <div class="legend">
         <div><i style="--line:#859cab"></i><b>Track</b><span>Solid snow</span></div>
@@ -88,7 +91,8 @@
         <div><i style="--line:#8b7aad"></i><b>Anti-grav</b><span>Loops &amp; ceilings</span></div>
         <div><i style="--line:#669885"></i><b>Bounce</b><span>Spring-loaded</span></div>
       </div>
-      <p class="small dim">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race</p>
+      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race</p>
+      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race</p>
       <button id="help-close" class="cta">Start drawing <span>→</span></button>
     </section>
 

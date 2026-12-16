@@ -9,6 +9,8 @@ const NAMES = [
   'Pim', 'Quin', 'Ruth', 'Sami', 'Tor', 'Ulf', 'Viggo', 'Wilma',
 ];
 
+const SMALL = matchMedia('(max-width: 700px), (max-height: 500px)');
+
 const fmtTime = (s) => s.toFixed(2) + 's';
 
 export class Race {
@@ -158,7 +160,11 @@ export class Race {
   updateBoard(finishX) {
     const rank = this.ranking();
     const pr = this.pickRider;
-    const TOP = 7;
+    const touch = document.body.classList.contains('touch');
+    const TOP = SMALL.matches ? 3 : 7;
+    // finger-sized rows while you can still pick, tighter once they're off
+    const pitch = touch && this.canPick ? 42 : 28;
+    this.list.style.setProperty('--row', pitch - 2 + 'px');
     const shown = rank.slice(0, TOP);
     const pIdx = pr ? rank.indexOf(pr) : -1;
     if (pr && pIdx >= TOP) shown.push(pr);
@@ -168,7 +174,7 @@ export class Race {
       const el = this.row(r);
       el.classList.remove('gone');
       const place = rank.indexOf(r) + 1;
-      el.style.transform = `translateY(${slot * 28 + (slot >= TOP ? 8 : 0)}px)`;
+      el.style.transform = `translateY(${slot * pitch + (slot >= TOP ? 8 : 0)}px)`;
       el.querySelector('.pos').textContent = place;
       el.querySelector('.nm').textContent = r.name;
       el.querySelector('.st').textContent = this.status(r, finishX);
@@ -181,9 +187,9 @@ export class Race {
       el.classList.toggle('out', r.state === 'crashed' || r.state === 'lost');
       el.dataset.medal = r.finished && place <= 3 ? place : '';
     });
-    this.list.style.height = shown.length * 28 + (shown.length > TOP ? 8 : 0) + 'px';
+    this.list.style.height = shown.length * pitch + (shown.length > TOP ? 8 : 0) + 'px';
     this.sub.textContent = this.canPick
-      ? 'Choose your rider'
+      ? touch ? 'Tap a rider to back them' : 'Choose your rider'
       : pr ? `Your pick: ${pr.name} · ${pIdx + 1}${ordinal(pIdx + 1)}` : '';
     this.leader = rank[0];
   }

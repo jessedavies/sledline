@@ -6,7 +6,7 @@ export class Audio {
     this.last = {};
   }
   init() {
-    if (this.ctx) return;
+    if (this.ctx) { if (this.ctx.state !== 'running') this.ctx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     const ctx = (this.ctx = new AC());

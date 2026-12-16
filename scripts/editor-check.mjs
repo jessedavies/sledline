@@ -15,7 +15,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 try {
-  await page.goto('http://127.0.0.1:5173/?capture&seed=4242');
+  await page.goto(`${process.env.URL || 'http://127.0.0.1:5173/'}?capture&seed=4242`);
   await page.waitForFunction(() => window.__sledline);
   await page.waitForTimeout(700);
   assert.equal(await page.evaluate(() => window.__sledline.lines.strokes.length), 0);
