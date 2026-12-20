@@ -15,8 +15,11 @@ const CHUTE_DROP = 6;
 const GEAR = {
   // sink: falling speed, m/s. drag: forward speed lost per second. cruise: forward speed it holds.
   chute: { sink: 4, drag: 0.25, cruise: 0 },
-  glider: { sink: 2.2, drag: 0.05, cruise: 15 },
+  glider: { sink: 2.2, drag: 0.05, cruise: 13 },
+  // a glider only has lift for so long; then it stalls into a slow, draggy drift
+  stalled: { sink: 4.5, drag: 0.7, cruise: 0 },
 };
+export const GLIDE_TIME = 2.5;
 
 function clampLean(value) { return Math.max(-0.35, Math.min(0.35, value)); }
 
@@ -265,6 +268,7 @@ export class Rider {
     this.apex = b.p.y;
     this.chute = false;
     this.chuteT = 0;
+    this.chuteAge = 0;
     this.attach();
     this.syncModel(0);
   }
@@ -440,10 +444,12 @@ export class Rider {
     if (!this.chute && sim.parachutes && b.agTimer <= 0 && b.v.y < -10 && this.apex - b.p.y > CHUTE_DROP) {
       this.chute = true;
       this.chuteT = 0;
+      this.chuteAge = 0;
       sim.emit('chute', this);
     }
     if (!this.chute) return;
-    const g = GEAR[this.gear];
+    this.chuteAge += dt;
+    const g = GEAR[this.stalled ? 'stalled' : this.gear];
     if (b.v.y < -g.sink) b.v.y += (-g.sink - b.v.y) * (1 - Math.exp(-dt * 4));
     // a hang glider trades height for speed: it picks up a cruise speed down the hill
     if (b.v.x < g.cruise) b.v.x += (g.cruise - b.v.x) * (1 - Math.exp(-dt * 1.5));
@@ -500,6 +506,8 @@ export class Rider {
     }
   }
 
+  get stalled() { return this.gear === 'glider' && this.chuteAge > GLIDE_TIME; }
+
   syncChute(t, dt) {
     // pops open with a little overshoot, packs away fast on touchdown
     this.chuteT = this.chute ? Math.min(1, this.chuteT + dt / 0.35) : Math.max(0, this.chuteT - dt / 0.18);
@@ -515,7 +523,9 @@ export class Rider {
     const s = this.chute ? 1 + 2.7 * k ** 3 + 1.7 * k ** 2 : this.chuteT; // ease out with overshoot
     c.scale.set(s, Math.max(0.05, s), s);
     c.rotation.x = Math.sin(t * 2.3 + this.phase) * (this.gear === 'glider' ? 0.12 : 0.07); // gliders bank more
-    c.rotation.z = Math.sin(t * 1.9 + this.phase * 2) * 0.09;
+    // a stalled glider pitches its nose up
+    this.chuteStall = (this.chuteStall || 0) + ((this.chute && this.stalled ? 0.35 : 0) - (this.chuteStall || 0)) * (1 - Math.exp(-dt * 4));
+    c.rotation.z = Math.sin(t * 1.9 + this.phase * 2) * 0.09 + this.chuteStall;
   }
 
   dispose() {

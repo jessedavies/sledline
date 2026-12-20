@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { generateCourse } from '../src/course.js';
-import { Body, Sim, stepBody } from '../src/physics.js';
+import { Body, Sim, stepBody, GLIDE_TIME } from '../src/physics.js';
 import { LineSystem, simplify, smoothPath, erasePath } from '../src/lines.js';
 
 const course = generateCourse(4242);
@@ -278,4 +278,26 @@ test('ordinary hops never open a parachute', () => {
   r.wasGround = false;
   for (let i = 0; i < 60 * 3; i++) sim.step(1 / 60);
   assert.ok(!events.includes('chute'));
+});
+
+test('a hang glider only has lift for a few seconds, then stalls into a slow drift', () => {
+  const sim = new Sim(new THREE.Scene(), world([]));
+  sim.setCount(1, 7);
+  sim.parachutes = true;
+  const r = sim.riders[0];
+  r.gear = 'glider';
+  r.state = 'riding';
+  r.sled.p.set(60, course.heightAt(60, 0) + 400, 0);
+  r.sled.v.set(14, -12, 0);
+  r.apex = r.sled.p.y + 10;
+  r.wasGround = false;
+  let speedAtLimit = 0;
+  for (let t = 0; t < GLIDE_TIME + 4; t += 1 / 60) {
+    sim.step(1 / 60);
+    if (!speedAtLimit && r.chuteAge > GLIDE_TIME) speedAtLimit = r.sled.v.x;
+  }
+  assert.ok(r.chute && r.stalled);
+  assert.ok(speedAtLimit > 11, 'it cruises while it has lift');
+  assert.ok(r.sled.v.x < speedAtLimit * 0.25, 'then loses most of its forward speed');
+  assert.ok(r.sled.v.y < -4, 'and sinks faster');
 });
