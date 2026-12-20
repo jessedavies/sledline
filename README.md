@@ -8,7 +8,7 @@ Draw from the blue start point, then press Enter to race.
 
 On a phone or tablet, draw with one finger and hold near the edge to keep going down the mountain. Pause at the end of a line to straighten it, and use two fingers to move and zoom.
 
-During a race, turn on **Parachutes** (or press P) and riders who drop a long way float down under a canopy instead of wiping out. The setting is remembered.
+Turn on **soft landings** with the parachute button next to the rider count (or press P while drawing). Riders who drop a long way then open a parachute or a hang glider instead of wiping out. Hang gliders sink slower and pick up speed down the hill. The setting is remembered.
 
 ## Run it locally
 

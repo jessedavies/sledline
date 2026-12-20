@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LANE_HALF } from './course.js';
 import { mulberry32 } from './rng.js';
-import { buildRiderModel, buildCanopy } from './rider.js';
+import { buildRiderModel, buildCanopy, buildGlider } from './rider.js';
 
 export const G = 14;
 const DRAG = 0.0042;
@@ -9,10 +9,14 @@ const LINE_T = 0.13;
 const RAIL_R = 0.09;
 const CRASH_IMPACT = 19;
 const AG_TANGENT = 0.4;
-// Parachutes (a setting): a canopy opens once a rider has dropped this far from the top of a jump
+// Soft landings (a setting): a parachute or hang glider opens once a rider has dropped
+// this far from the top of a jump
 const CHUTE_DROP = 6;
-const CHUTE_SINK = 4; // falling speed under the canopy, m/s
-const CHUTE_GLIDE = 0.25; // how quickly it bleeds forward speed, per second
+const GEAR = {
+  // sink: falling speed, m/s. drag: forward speed lost per second. cruise: forward speed it holds.
+  chute: { sink: 4, drag: 0.25, cruise: 0 },
+  glider: { sink: 2.2, drag: 0.05, cruise: 15 },
+};
 
 function clampLean(value) { return Math.max(-0.35, Math.min(0.35, value)); }
 
@@ -233,6 +237,7 @@ export class Rider {
     this.nerve = 0.75 + rand() * 0.5;
     this.phase = rand() * Math.PI * 2;
     this.sled.dragFactor = 0.86 + rand() * 0.28;
+    this.gear = rand() < 0.5 ? 'chute' : 'glider'; // what they carry for soft landings
   }
 
   reset(x, z, delay) {
@@ -363,7 +368,7 @@ export class Rider {
       this.spin += this.w.z * dt;
       this.w.multiplyScalar(Math.exp(-dt * 0.15));
       if (this.chute) {
-        // hanging under the canopy: upright, facing the way it drifts, no tumbling
+        // hanging under the gear: upright, facing the way it drifts, no tumbling
         this.w.multiplyScalar(Math.exp(-dt * 6));
         const fwd = _t.set(b.v.x, 0, b.v.z);
         if (fwd.lengthSq() < 0.01) fwd.set(1, 0, 0);
@@ -438,10 +443,12 @@ export class Rider {
       sim.emit('chute', this);
     }
     if (!this.chute) return;
-    if (b.v.y < -CHUTE_SINK) b.v.y += (-CHUTE_SINK - b.v.y) * (1 - Math.exp(-dt * 4));
-    const glide = Math.exp(-dt * CHUTE_GLIDE);
-    b.v.x *= glide;
-    b.v.z *= glide;
+    const g = GEAR[this.gear];
+    if (b.v.y < -g.sink) b.v.y += (-g.sink - b.v.y) * (1 - Math.exp(-dt * 4));
+    // a hang glider trades height for speed: it picks up a cruise speed down the hill
+    if (b.v.x < g.cruise) b.v.x += (g.cruise - b.v.x) * (1 - Math.exp(-dt * 1.5));
+    else b.v.x *= Math.exp(-dt * g.drag);
+    b.v.z *= Math.exp(-dt * Math.max(g.drag, 0.6));
   }
 
   land(sim) {
@@ -499,7 +506,7 @@ export class Rider {
     let c = this.model.canopy;
     if (!c) {
       if (this.chuteT <= 0) return;
-      c = this.model.canopy = buildCanopy(this.color);
+      c = this.model.canopy = this.gear === 'glider' ? buildGlider(this.color) : buildCanopy(this.color);
       this.model.root.add(c);
     }
     c.visible = this.chuteT > 0;
@@ -507,7 +514,7 @@ export class Rider {
     const k = this.chuteT - 1;
     const s = this.chute ? 1 + 2.7 * k ** 3 + 1.7 * k ** 2 : this.chuteT; // ease out with overshoot
     c.scale.set(s, Math.max(0.05, s), s);
-    c.rotation.x = Math.sin(t * 2.3 + this.phase) * 0.07;
+    c.rotation.x = Math.sin(t * 2.3 + this.phase) * (this.gear === 'glider' ? 0.12 : 0.07); // gliders bank more
     c.rotation.z = Math.sin(t * 1.9 + this.phase * 2) * 0.09;
   }
 

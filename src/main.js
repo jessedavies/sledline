@@ -593,7 +593,7 @@ sim.on((type, r, a) => {
       break;
     case 'chute':
       if (audio.throttle('chute', 90)) { audio.burst(500, 0.22, 0.22, 0.7); audio.tone(260, 0.3, 'triangle', 0.05, 1.6); }
-      if (r === race.pickRider || r === race.leader) popup('Parachute!', p, '#1d8565');
+      if (r === race.pickRider || r === race.leader) popup(r.gear === 'glider' ? 'Hang glider!' : 'Parachute!', p, '#1d8565');
       if (r === race.pickRider) buzz(20);
       break;
     case 'finish':
@@ -1216,7 +1216,6 @@ addEventListener('keydown', (e) => {
   if (k === 'escape') { if (!$('help').classList.contains('hidden')) closeHelp(); else if (mode === 'play') togglePlay(); return; }
   if (k === 'c' && mode === 'play') { cycleCam(); return; }
   if (k === 't') { toggleSlow(); return; }
-  if (k === 'p') { toggleChutes(); return; }
   if (k === 'm') { toggleMute(); return; }
   if (k === 'n') { newMountain(); return; }
   if (k === '?' || k === 'h') { toggleHelp(); return; }
@@ -1226,6 +1225,7 @@ addEventListener('keydown', (e) => {
   const i = ['1', '2', '3', '4', '5'].indexOf(k);
   if (i >= 0) setTool(TOOLS[i]);
   if (k === 'e') setTool('eraser');
+  if (k === 'p') toggleChutes();
   if (k === '=' || k === '+') editCam.dist = clamp(editCam.dist / 1.25, 14, 320);
   if (k === '-' || k === '_') editCam.dist = clamp(editCam.dist * 1.25, 14, 1800);
   if (k === 'arrowright') editCam.cx += editCam.dist * 0.15;
@@ -1255,7 +1255,7 @@ function toggleSlow() {
   $('btn-slow').setAttribute('aria-pressed', String(slowmo));
   audio.click();
 }
-// Parachutes: riders who drop a long way float down instead of wiping out
+// Soft landings: riders who drop a long way open a parachute or hang glider instead of wiping out
 function setChutes(on) {
   sim.parachutes = on;
   $('btn-chute').classList.toggle('on', on);
@@ -1265,7 +1265,7 @@ function setChutes(on) {
 function toggleChutes() {
   setChutes(!sim.parachutes);
   audio.click();
-  toast(sim.parachutes ? 'Parachutes on. Long falls float down instead of wiping out.' : 'Parachutes off.');
+  toast(sim.parachutes ? 'Soft landings on. Long falls end in a parachute or hang glider.' : 'Soft landings off.');
 }
 function toggleMute() {
   audio.init();

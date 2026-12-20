@@ -223,13 +223,14 @@ test('parachutes turn a long drop into a soft landing, and only when switched on
   let top = -Infinity;
   for (let x = 30; x <= 160; x += 1) top = Math.max(top, course.heightAt(x, 0));
   const deck = top + 4;
-  const drop = (parachutes) => {
+  const drop = (parachutes, gear = 'chute') => {
     const sim = new Sim(new THREE.Scene(), world([segment(30, deck, 160, deck)]));
     sim.setCount(1, 7);
     sim.parachutes = parachutes;
     const events = [];
     sim.on((type) => events.push(type));
     const r = sim.riders[0];
+    r.gear = gear;
     r.state = 'riding';
     r.delay = 0;
     r.sled.p.set(40, deck + 30, 0);
@@ -248,6 +249,17 @@ test('parachutes turn a long drop into a soft landing, and only when switched on
   assert.equal(on.r.state, 'riding');
   assert.equal(on.r.chute, false, 'the canopy packs away on landing');
   assert.ok(on.r.sled.p.x > 60, 'the rider keeps gliding forward');
+  const glider = drop(true, 'glider');
+  assert.ok(glider.events.includes('chute') && !glider.events.includes('crash'), 'hang gliders land safely too');
+  assert.equal(glider.r.state, 'riding');
+  assert.ok(Math.abs(glider.r.sled.p.z) < 3, 'and stay in their lane');
+});
+
+test('riders carry a mix of parachutes and hang gliders', () => {
+  const sim = new Sim(new THREE.Scene(), world([]));
+  sim.setCount(30, 42);
+  const gear = sim.riders.map((r) => r.gear);
+  assert.ok(gear.filter((g) => g === 'glider').length >= 8 && gear.filter((g) => g === 'chute').length >= 8);
 });
 
 test('ordinary hops never open a parachute', () => {

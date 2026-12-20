@@ -63,6 +63,9 @@ kbd { font: 400 10px/1 ui-monospace, monospace; opacity: 0.6; margin-left: 6px; 
 .tool .key { display: none; }
 .sep { width: 1px; height: 28px; background: rgba(52, 71, 83, 0.12); margin: 0 1px; flex: none; }
 .edit-actions { display: flex; gap: 1px; }
+#btn-chute { margin-right: 4px; }
+#btn-chute[aria-pressed="true"] { background: rgba(36, 56, 69, 0.11); color: var(--ink); }
+#toolbar.playing #btn-chute { display: none; }
 .stepper { display: flex; align-items: center; gap: 1px; }
 .stepper button { width: 24px; height: 28px; border-radius: 12px; color: #71808a; font-size: 16px; font-weight: 400; }
 @media (hover: hover) { .stepper button:hover { background: rgba(35, 54, 66, 0.06); } }
@@ -293,10 +296,6 @@ button { touch-action: manipulation; }
   .touch .stat svg { width: 14px; }
   .touch #board { width: 176px; padding: 12px 6px 6px; }
   .touch .bhead { padding-bottom: 8px; gap: 3px; }
-  /* three controls beside Stop: the on/off ones go icon-only, the camera keeps its name */
-  .touch #btn-slow > span, .touch #btn-chute > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .touch #btn-slow, .touch #btn-chute { width: 46px; padding: 0; }
-  .touch #playbar .chip svg { width: 18px; height: 18px; }
 }
 @media (max-width: 700px) {
   .touch #toolbar:not(.playing) { width: calc(100vw - var(--l) - var(--r)); padding: 7px; gap: 2px; justify-content: space-between; }
@@ -317,8 +316,6 @@ button { touch-action: manipulation; }
   .touch #banner { top: auto; bottom: calc(var(--b) + 92px); }
 }
 @media (max-width: 380px) { .touch #playbar .wide { display: none; } }
-/* upright tablets: Stop moves to the corner so the race controls have the left side */
-@media (max-width: 1000px) { .touch #toolbar.playing { left: auto; right: var(--r); transform: none; } }
 /* phone on its side: one slim row of controls, and dialogs use the width instead of scrolling */
 @media (max-height: 500px) {
   .touch { --t: max(8px, env(safe-area-inset-top)); --b: max(8px, env(safe-area-inset-bottom)); }
@@ -354,4 +351,11 @@ button { touch-action: manipulation; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+/* small phone on its side: the editor row is tight, so trim each control a little */
+@media (max-height: 500px) and (max-width: 700px) {
+  .touch .tool { min-width: 48px; padding: 8px 3px; }
+  .touch .edit-actions .icon, .touch #btn-chute { width: 40px; }
+  .touch #btn-chute { margin-right: 0; }
+  .touch #btn-play { padding: 0 14px; }
 }

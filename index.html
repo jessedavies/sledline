@@ -55,6 +55,7 @@
         <button class="icon" id="btn-fit" title="Fit route (F)" aria-label="Fit route"><svg viewBox="0 0 24 24"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /></svg></button>
       </div>
       <div class="sep"></div>
+      <button class="icon" id="btn-chute" title="Soft landings: parachutes and hang gliders on long falls (P)" aria-label="Soft landings" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 11a9 7 0 0 1 18 0ZM3 11l9 9 9-9M9 11l3 9 3-9" /></svg></button>
       <div class="stepper" title="Number of riders">
         <button id="r-minus" aria-label="Fewer riders">−</button>
         <div><b id="r-count">30</b><span>riders</span></div>
@@ -67,7 +68,6 @@
     <div id="playbar" class="glass hidden">
       <button class="chip" id="btn-cam" title="Camera (C)"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3" /></svg><span id="cam-label">Cinematic</span></button>
       <button class="chip" id="btn-slow" title="Slow motion (T)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 5v14M11 5v14M16 5l6 7-6 7Z" /></svg><span>Slow<span class="wide"> motion</span></span></button>
-      <button class="chip" id="btn-chute" title="Parachutes: open on long falls (P)" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 11a9 7 0 0 1 18 0ZM3 11l9 9 9-9M9 11l3 9 3-9" /></svg><span>Parachutes</span></button>
     </div>
 
     <div id="corner" class="glass">
@@ -92,8 +92,8 @@
         <div><i style="--line:#8b7aad"></i><b>Anti-grav</b><span>Loops &amp; ceilings</span></div>
         <div><i style="--line:#669885"></i><b>Bounce</b><span>Spring-loaded</span></div>
       </div>
-      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Turn on <b>Parachutes</b> to soften long falls</p>
-      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · P for parachutes on long falls</p>
+      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Turn on <b>soft landings</b> (the parachute button) and long falls end in a parachute or hang glider</p>
+      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · P for soft landings: parachutes and hang gliders on long falls</p>
       <button id="help-close" class="cta">Start drawing <span>→</span></button>
     </section>
 
