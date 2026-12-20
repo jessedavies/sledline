@@ -299,6 +299,45 @@ function buildTube(color) {
   return g;
 }
 
+// Parachute canopy: striped dome in the rider's jacket colour, lines down to the seat.
+// Built the first time a rider needs one.
+export function buildCanopy(color) {
+  const g = new THREE.Group();
+  const R = 1.7, segs = 12;
+  const dome = new THREE.SphereGeometry(R, segs, 5, 0, Math.PI * 2, 0, Math.PI * 0.4).toNonIndexed();
+  dome.scale(1, 0.6, 1);
+  const pos = dome.getAttribute('position');
+  const cols = new Float32Array(pos.count * 3);
+  const a = new THREE.Color(color), w = new THREE.Color('#f4f1ea'), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i += 3) {
+    // colour each triangle by which panel its centre sits in
+    const x = pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2), z = pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2);
+    const panel = Math.floor(((Math.atan2(z, x) + Math.PI) / (Math.PI * 2)) * segs) % 2;
+    c.copy(panel ? w : a);
+    for (let j = 0; j < 3; j++) c.toArray(cols, (i + j) * 3);
+  }
+  dome.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  dome.computeVertexNormals();
+  const canopy = new THREE.Mesh(dome, CANOPY);
+  canopy.castShadow = true;
+  canopy.position.y = 2.1;
+  g.add(canopy);
+  // lines from the rim to just above the rider's shoulders
+  const rimY = 2.1 + Math.cos(Math.PI * 0.4) * R * 0.6, rimR = Math.sin(Math.PI * 0.4) * R;
+  const pts = [];
+  for (let k = 0; k < 6; k++) {
+    const t = (k / 6) * Math.PI * 2 + Math.PI / segs;
+    pts.push(Math.cos(t) * rimR, rimY, Math.sin(t) * rimR, 0, 0.9, 0);
+  }
+  const lines = new THREE.BufferGeometry();
+  lines.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  g.add(new THREE.LineSegments(lines, CORDS));
+  g.position.set(-0.25, 0.2, 0);
+  return g;
+}
+const CANOPY = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide, flatShading: true });
+const CORDS = new THREE.LineBasicMaterial({ color: '#4d5a63', transparent: true, opacity: 0.7 });
+
 export function buildRiderModel(rand) {
   const kind = rand() < 0.3 ? 'tube' : 'sled';
   const root = new THREE.Group();

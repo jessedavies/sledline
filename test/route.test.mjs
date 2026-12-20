@@ -218,3 +218,52 @@ test('scenery follows a drawn route but stays low under steep sections', () => {
   assert.equal(c.groundAt(80, 0), null, 'the lane stays non-colliding');
   assert.deepEqual(c.stars, course.stars, 'collectibles do not move with the scenery');
 });
+
+test('parachutes turn a long drop into a soft landing, and only when switched on', () => {
+  let top = -Infinity;
+  for (let x = 30; x <= 160; x += 1) top = Math.max(top, course.heightAt(x, 0));
+  const deck = top + 4;
+  const drop = (parachutes) => {
+    const sim = new Sim(new THREE.Scene(), world([segment(30, deck, 160, deck)]));
+    sim.setCount(1, 7);
+    sim.parachutes = parachutes;
+    const events = [];
+    sim.on((type) => events.push(type));
+    const r = sim.riders[0];
+    r.state = 'riding';
+    r.delay = 0;
+    r.sled.p.set(40, deck + 30, 0);
+    r.sled.v.set(8, 0, 0);
+    r.apex = r.sled.p.y;
+    r.wasGround = false;
+    for (let i = 0; i < 60 * 8; i++) sim.step(1 / 60);
+    return { events, r };
+  };
+  const off = drop(false);
+  assert.ok(off.events.includes('crash'), 'a 30 m drop wipes out without a parachute');
+  assert.ok(!off.events.includes('chute'));
+  const on = drop(true);
+  assert.ok(on.events.includes('chute'), 'the canopy opens');
+  assert.ok(!on.events.includes('crash'), 'and the rider lands without crashing');
+  assert.equal(on.r.state, 'riding');
+  assert.equal(on.r.chute, false, 'the canopy packs away on landing');
+  assert.ok(on.r.sled.p.x > 60, 'the rider keeps gliding forward');
+});
+
+test('ordinary hops never open a parachute', () => {
+  let top = -Infinity;
+  for (let x = 30; x <= 160; x += 1) top = Math.max(top, course.heightAt(x, 0));
+  const sim = new Sim(new THREE.Scene(), world([segment(30, top + 4, 160, top + 4)]));
+  sim.setCount(1, 7);
+  sim.parachutes = true;
+  const events = [];
+  sim.on((type) => events.push(type));
+  const r = sim.riders[0];
+  r.state = 'riding';
+  r.sled.p.set(40, top + 8, 0);
+  r.sled.v.set(10, 0, 0);
+  r.apex = r.sled.p.y;
+  r.wasGround = false;
+  for (let i = 0; i < 60 * 3; i++) sim.step(1 / 60);
+  assert.ok(!events.includes('chute'));
+});

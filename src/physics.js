@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LANE_HALF } from './course.js';
 import { mulberry32 } from './rng.js';
-import { buildRiderModel } from './rider.js';
+import { buildRiderModel, buildCanopy } from './rider.js';
 
 export const G = 14;
 const DRAG = 0.0042;
@@ -9,6 +9,10 @@ const LINE_T = 0.13;
 const RAIL_R = 0.09;
 const CRASH_IMPACT = 19;
 const AG_TANGENT = 0.4;
+// Parachutes (a setting): a canopy opens once a rider has dropped this far from the top of a jump
+const CHUTE_DROP = 6;
+const CHUTE_SINK = 4; // falling speed under the canopy, m/s
+const CHUTE_GLIDE = 0.25; // how quickly it bleeds forward speed, per second
 
 function clampLean(value) { return Math.max(-0.35, Math.min(0.35, value)); }
 
@@ -253,6 +257,9 @@ export class Rider {
     this.sway = 0;
     this.compression = 0;
     this.lastVz = 0;
+    this.apex = b.p.y;
+    this.chute = false;
+    this.chuteT = 0;
     this.attach();
     this.syncModel(0);
   }
@@ -301,6 +308,7 @@ export class Rider {
     if (this.state === 'lost') return;
 
     stepBody(b, dt, sim.world);
+    this.updateChute(dt, sim);
     if (this.state === 'riding' && b.ground && b.kind === 'line') {
       const target = this.lane + Math.sin(sim.time * 0.8 + this.phase) * 0.25;
       b.v.z += ((target - b.p.z) * 0.7 * this.nerve - b.v.z * 1.4) * dt;
@@ -354,8 +362,18 @@ export class Rider {
       }
       this.spin += this.w.z * dt;
       this.w.multiplyScalar(Math.exp(-dt * 0.15));
-      // gentle aero alignment so ordinary jumps land nose-first
-      if (Math.abs(this.w.z) < 2.5 && sp > 3) {
+      if (this.chute) {
+        // hanging under the canopy: upright, facing the way it drifts, no tumbling
+        this.w.multiplyScalar(Math.exp(-dt * 6));
+        const fwd = _t.set(b.v.x, 0, b.v.z);
+        if (fwd.lengthSq() < 0.01) fwd.set(1, 0, 0);
+        fwd.normalize();
+        const side = new THREE.Vector3().crossVectors(fwd, UP).normalize();
+        _m.makeBasis(fwd, UP, side);
+        _q.setFromRotationMatrix(_m);
+        this.q.slerp(_q, 1 - Math.exp(-dt * 5));
+      } else if (Math.abs(this.w.z) < 2.5 && sp > 3) {
+        // gentle aero alignment so ordinary jumps land nose-first
         const fwd = _t.copy(b.v).normalize();
         const side = new THREE.Vector3().crossVectors(fwd, UP).normalize();
         const up = new THREE.Vector3().crossVectors(side, fwd);
@@ -406,6 +424,26 @@ export class Rider {
     this.wasGround = b.ground;
   }
 
+  updateChute(dt, sim) {
+    const b = this.sled;
+    if (b.ground || this.state !== 'riding') {
+      this.apex = b.p.y;
+      if (this.chute) { this.chute = false; sim.emit('chuteaway', this); }
+      return;
+    }
+    this.apex = Math.max(this.apex, b.p.y);
+    if (!this.chute && sim.parachutes && b.agTimer <= 0 && b.v.y < -10 && this.apex - b.p.y > CHUTE_DROP) {
+      this.chute = true;
+      this.chuteT = 0;
+      sim.emit('chute', this);
+    }
+    if (!this.chute) return;
+    if (b.v.y < -CHUTE_SINK) b.v.y += (-CHUTE_SINK - b.v.y) * (1 - Math.exp(-dt * 4));
+    const glide = Math.exp(-dt * CHUTE_GLIDE);
+    b.v.x *= glide;
+    b.v.z *= glide;
+  }
+
   land(sim) {
     if (this.air > 0.5) {
       this.maxAir = Math.max(this.maxAir, this.air);
@@ -431,6 +469,7 @@ export class Rider {
     root.quaternion.copy(this.q);
     const u = person.userData;
     const sp = b.v.length();
+    this.syncChute(t, dt);
     u.scarf.rotation.z = 0.3 + Math.sin(t * 22 + this.i) * Math.min(0.5, sp * 0.03);
     u.scarf.rotation.y = Math.sin(t * 17 + this.i * 2) * 0.25;
     if (this.state === 'crashed') {
@@ -439,7 +478,7 @@ export class Rider {
       u.arms.forEach((a, k) => (a.rotation.z = 2.4 + Math.sin(t * 14 + k * 2) * 0.6));
       u.legs.forEach((l, k) => (l.rotation.z = 0.6 + Math.sin(t * 11 + k * 3) * 0.6));
     } else if (this.state === 'riding' || this.state === 'ready' || this.state === 'stuck') {
-      const airPose = !b.ground && this.air > 0.35;
+      const airPose = this.chute || (!b.ground && this.air > 0.35);
       const target = airPose ? 2.6 : 1.25;
       const ease = 1 - Math.exp(-dt * 9);
       u.arms.forEach((a, k) => {
@@ -452,6 +491,24 @@ export class Rider {
       u.legs.forEach((leg, k) => { leg.rotation.z += ((airPose ? -0.22 : 0.06) + this.compression * 0.2 + Math.sin(t * 2 + this.phase + k) * 0.015 - leg.rotation.z) * ease; });
       if (this.finished && sp < 3) u.arms.forEach((a, k) => (a.rotation.z = 2.8 + Math.sin(t * 9 + k) * 0.25));
     }
+  }
+
+  syncChute(t, dt) {
+    // pops open with a little overshoot, packs away fast on touchdown
+    this.chuteT = this.chute ? Math.min(1, this.chuteT + dt / 0.35) : Math.max(0, this.chuteT - dt / 0.18);
+    let c = this.model.canopy;
+    if (!c) {
+      if (this.chuteT <= 0) return;
+      c = this.model.canopy = buildCanopy(this.color);
+      this.model.root.add(c);
+    }
+    c.visible = this.chuteT > 0;
+    if (!c.visible) return;
+    const k = this.chuteT - 1;
+    const s = this.chute ? 1 + 2.7 * k ** 3 + 1.7 * k ** 2 : this.chuteT; // ease out with overshoot
+    c.scale.set(s, Math.max(0.05, s), s);
+    c.rotation.x = Math.sin(t * 2.3 + this.phase) * 0.07;
+    c.rotation.z = Math.sin(t * 1.9 + this.phase * 2) * 0.09;
   }
 
   dispose() {
@@ -474,6 +531,7 @@ export class Sim {
     this.listeners = [];
     this.time = 0;
     this.seed = 1;
+    this.parachutes = false;
   }
   get course() { return this.world.course; }
   on(fn) { this.listeners.push(fn); }

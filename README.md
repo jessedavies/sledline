@@ -8,6 +8,8 @@ Draw from the blue start point, then press Enter to race.
 
 On a phone or tablet, draw with one finger and hold near the edge to keep going down the mountain. Pause at the end of a line to straighten it, and use two fingers to move and zoom.
 
+During a race, turn on **Parachutes** (or press P) and riders who drop a long way float down under a canopy instead of wiping out. The setting is remembered.
+
 ## Run it locally
 
 ```sh

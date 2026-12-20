@@ -591,6 +591,11 @@ sim.on((type, r, a) => {
     case 'fall':
       popup('Off course', p, '#2f6fd6');
       break;
+    case 'chute':
+      if (audio.throttle('chute', 90)) { audio.burst(500, 0.22, 0.22, 0.7); audio.tone(260, 0.3, 'triangle', 0.05, 1.6); }
+      if (r === race.pickRider || r === race.leader) popup('Parachute!', p, '#1d8565');
+      if (r === race.pickRider) buzz(20);
+      break;
     case 'finish':
       run.finished++;
       audio.finish();
@@ -1211,6 +1216,7 @@ addEventListener('keydown', (e) => {
   if (k === 'escape') { if (!$('help').classList.contains('hidden')) closeHelp(); else if (mode === 'play') togglePlay(); return; }
   if (k === 'c' && mode === 'play') { cycleCam(); return; }
   if (k === 't') { toggleSlow(); return; }
+  if (k === 'p') { toggleChutes(); return; }
   if (k === 'm') { toggleMute(); return; }
   if (k === 'n') { newMountain(); return; }
   if (k === '?' || k === 'h') { toggleHelp(); return; }
@@ -1249,6 +1255,18 @@ function toggleSlow() {
   $('btn-slow').setAttribute('aria-pressed', String(slowmo));
   audio.click();
 }
+// Parachutes: riders who drop a long way float down instead of wiping out
+function setChutes(on) {
+  sim.parachutes = on;
+  $('btn-chute').classList.toggle('on', on);
+  $('btn-chute').setAttribute('aria-pressed', String(on));
+  localStorage.setItem('sledline:parachutes', on ? '1' : '');
+}
+function toggleChutes() {
+  setChutes(!sim.parachutes);
+  audio.click();
+  toast(sim.parachutes ? 'Parachutes on. Long falls float down instead of wiping out.' : 'Parachutes off.');
+}
 function toggleMute() {
   audio.init();
   audio.setMuted(!audio.muted);
@@ -1282,6 +1300,8 @@ $('btn-fit').onclick = frameRoute;
 $('btn-new').onclick = newMountain;
 $('btn-cam').onclick = cycleCam;
 $('btn-slow').onclick = toggleSlow;
+$('btn-chute').onclick = toggleChutes;
+setChutes(!!localStorage.getItem('sledline:parachutes'));
 $('btn-sound').onclick = toggleMute;
 $('btn-help').onclick = toggleHelp;
 $('help-close').onclick = closeHelp;
