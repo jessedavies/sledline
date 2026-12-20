@@ -342,9 +342,52 @@ function togglePlay() {
   setMode(mode === 'play' && !run.resultsShown ? 'edit' : 'play');
 }
 
+// Who the race camera watches: the leading rider still upright and racing, unless you've
+// chosen someone (arrow keys, or tap a rider). Crash or finish and it goes back to the leader.
+let watched = null;
+let autoLead = null;
+const racing = (r) => r.state === 'riding' && !r.finished;
+function focusRider() {
+  if (watched && !racing(watched)) watched = null;
+  if (watched) return watched;
+  let best = null;
+  for (const r of sim.riders) if (racing(r) && (!best || r.sled.p.x > best.sled.p.x)) best = r;
+  // a rival has to get clearly ahead before the camera cuts to them
+  if (best && autoLead && autoLead !== best && racing(autoLead) && best.sled.p.x < autoLead.sled.p.x + 1.5) best = autoLead;
+  return (autoLead = best);
+}
+function watch(r) {
+  watched = r;
+  audio.click();
+  if (r) toast(`Watching ${r.name}`);
+  else toast(touchMode ? 'Back to the leader' : 'Back to the leader · ← → to switch riders');
+}
+// step to the rider ahead (+1) or behind (-1) the one on camera
+function cycleWatch(dir) {
+  const field = sim.riders.filter(racing).sort((a, b) => b.sled.p.x - a.sled.p.x);
+  if (!field.length) return;
+  const i = field.indexOf(focusRider());
+  const next = field[clamp(i < 0 ? 0 : i - dir, 0, field.length - 1)];
+  if (next !== focusRider()) watch(next);
+}
+// a tap on a rider mid-race watches them; a tap on the one you're watching lets go
+function watchAt(cx, cy) {
+  const v = new THREE.Vector3();
+  let best = null, bd = 56 * 56;
+  for (const r of sim.riders) {
+    if (!racing(r)) continue;
+    v.copy(r.sled.p).project(camera);
+    const d = ((v.x * 0.5 + 0.5) * innerWidth - cx) ** 2 + ((-v.y * 0.5 + 0.5) * innerHeight - cy) ** 2;
+    if (d < bd) { bd = d; best = r; }
+  }
+  if (best) watch(best === watched ? null : best);
+}
+
 function leaders() {
   const win = race.order[0];
   if (run.pulse > 0 && win) return win.sled.p.clone();
+  const f = focusRider();
+  if (f) return f.sled.p.clone();
   const act = sim.riders.filter((r) => r.state === 'riding' || (r.state === 'crashed' && !r.done));
   const pool = act.length ? act : sim.riders.filter((r) => r.state !== 'lost');
   if (!pool.length) return null;
@@ -459,6 +502,7 @@ function updateCamera(dt) {
 // ---------------------------------------------------------------------------
 const run = { active: false, stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 };
 function resetRun() {
+  watched = autoLead = null;
   Object.assign(run, { stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 });
   resetStars();
   fx.clear(); glow.clear();
@@ -917,7 +961,7 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   if (mode === 'play' && e.button === 0 && race.pickAt(e.clientX, e.clientY)) { buzz(12); return; }
   if (e.button === 1 || e.button === 2 || spaceDown || mode === 'play' || (penSeen && e.pointerType === 'touch')) {
-    panning = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: editCam.cx, cy: editCam.cy, ox: orbit.x, oy: orbit.y, yaw: orbit.yaw, pitch: orbit.pitch, pan: spaceDown };
+    panning = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: editCam.cx, cy: editCam.cy, ox: orbit.x, oy: orbit.y, yaw: orbit.yaw, pitch: orbit.pitch, pan: spaceDown, t0: e.timeStamp };
     canvas.style.cursor = 'grabbing';
     return;
   }
@@ -1101,6 +1145,9 @@ function resampleStraight([a, b]) {
   return out;
 }
 function releasePointer(e) {
+  // a quick tap (not an orbit drag) during a race picks who to watch
+  if (panning && panning.id === e.pointerId && mode === 'play' && !panning.pan && touches.size < 2
+    && Math.hypot(e.clientX - panning.x, e.clientY - panning.y) < 8 && e.timeStamp - panning.t0 < 350) watchAt(e.clientX, e.clientY);
   touches.delete(e.pointerId);
   if (touches.size < 2) pinch = null;
   const active = drawing || erasing || panning;
@@ -1220,6 +1267,11 @@ addEventListener('keydown', (e) => {
   if (k === 'n') { newMountain(); return; }
   if (k === '?' || k === 'h') { toggleHelp(); return; }
   if (k === 'r' && mode === 'play') { setMode('play'); return; }
+  if (mode === 'play' && run.active && !race.canPick && ['arrowleft', 'arrowright', 'arrowup'].includes(k)) {
+    e.preventDefault();
+    if (k === 'arrowup') { if (watched) watch(null); } else cycleWatch(k === 'arrowright' ? 1 : -1);
+    return;
+  }
   if (mode !== 'edit') return;
   if (k === 'f') { frameRoute(); return; }
   const i = ['1', '2', '3', '4', '5'].indexOf(k);
@@ -1430,4 +1482,4 @@ function tick() {
 requestAnimationFrame(tick);
 
 // test hooks
-window.__sledline = { sim, race, lines, camera, get course() { return course; }, get world() { return world; }, setMode, loadMountain, rebuildCaps, save, run, get camMode() { return camMode; }, set camMode(v) { camMode = v; }, editCam, get playZoom() { return playZoom; }, set playZoom(v) { playZoom = v; }, get quality() { return quality; }, setQuality, post, renderer, sun, painter: () => painter };
+window.__sledline = { sim, race, focusRider, get watched() { return watched; }, lines, camera, get course() { return course; }, get world() { return world; }, setMode, loadMountain, rebuildCaps, save, run, get camMode() { return camMode; }, set camMode(v) { camMode = v; }, editCam, get playZoom() { return playZoom; }, set playZoom(v) { playZoom = v; }, get quality() { return quality; }, setQuality, post, renderer, sun, painter: () => painter };

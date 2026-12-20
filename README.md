@@ -10,6 +10,8 @@ On a phone or tablet, draw with one finger and hold near the edge to keep going 
 
 Turn on **soft landings** with the parachute button next to the rider count (or press P while drawing). Riders who drop a long way then open a parachute or a hang glider instead of wiping out. Hang gliders sink slower and pick up speed down the hill. The setting is remembered.
 
+During a race the camera follows the leading rider who is still upright. Press ← and → to switch to the rider behind or ahead, and ↑ to go back to the leader. On touch, tap a rider to watch them and tap them again to let go.
+
 ## Run it locally
 
 ```sh
