@@ -80,6 +80,8 @@
     </div>
 
     <div id="hint" class="glass"></div>
+    <div id="ticker" class="glass" role="status" aria-live="polite"></div>
+    <div id="replay-badge" class="glass"><span class="rec"></span><span id="replay-label">Replay</span><button id="replay-skip" type="button">Skip</button></div>
 
     <section id="help" class="card glass hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
       <div class="eyebrow">Draw the descent</div>
@@ -96,8 +98,8 @@
         <div><i style="--line:#8b7aad"></i><b>Anti-grav</b><span>Loops &amp; ceilings</span></div>
         <div><i style="--line:#669885"></i><b>Bounce</b><span>Spring-loaded</span></div>
       </div>
-      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Tap a rider mid-race to watch them · If your pick wipes out, tap a rider who was behind them to back them for half points · Turn on <b>soft landings</b> (the parachute button) and riders open a parachute on long falls · The calendar button opens today’s mountain, the same for everyone · Share from the results to send your score or your route</p>
-      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · ← → to switch riders, ↑ for the leader · B backs the rider on camera if your pick wipes out · P for soft landings: parachutes on long falls · D for today’s mountain · Share from the results to challenge a friend</p>
+      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Tap a rider mid-race to watch them · The camera button includes a Director that cuts to the action · If your pick wipes out, tap a rider who was behind them to back them for half points · Turn on <b>soft landings</b> (the parachute button) and riders open a parachute on long falls · The calendar button opens today’s mountain, the same for everyone · Share from the results to send your score or your route</p>
+      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · ← → to switch riders, ↑ for the leader · C for cameras, including the Director · B backs the rider on camera if your pick wipes out · P for soft landings: parachutes on long falls · D for today’s mountain · Share from the results to challenge a friend</p>
       <button id="help-close" class="cta">Start drawing <span>→</span></button>
     </section>
 
@@ -114,6 +116,7 @@
         <div><span>Wipeouts</span><b id="res-crash">0</b></div>
       </div>
       <div class="res-score"><span>Score</span><b id="res-score">0</b><em id="res-best"></em><div class="res-vs" id="res-vs"></div></div>
+      <button id="res-replay" class="res-replay" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg><span id="res-replay-label">Replay</span></button>
       <div class="res-btns">
         <button id="res-edit" class="cta ghost">Edit route <kbd>Esc</kbd></button>
         <button id="res-share" class="cta ghost"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg>Share</button>

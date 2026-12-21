@@ -8,6 +8,7 @@ import { Audio } from './audio.js';
 import { makeComposer } from './post.js';
 import { mountainName, clamp, lerp } from './rng.js';
 import { ROSTER_SEED, recordRace, headline, cleanName } from './roster.js';
+import { Director, Ticker, bestMoment, gapSeconds } from './broadcast.js';
 import { dateKey, dailySeed, dailyNumber, nextStreak, encodeRoute, decodeRoute, dailyText, challengeText } from './share.js';
 
 // ---------------------------------------------------------------------------
@@ -332,7 +333,10 @@ let mode = 'edit';
 let reveal = 0; // 0 = cut-away cross-section, 1 = full 3D diorama
 const editCam = { cx: 20, cy: 0, dist: 78 };
 const editCamS = { ...editCam };
-const camModes = ['Cinematic', 'Chase', 'Side', 'Overview'];
+const camModes = ['Cinematic', 'Chase', 'Side', 'Overview', 'Director'];
+const DIRECTOR = 4;
+const director = new Director();
+const ticker = new Ticker(document.getElementById('ticker'));
 let camMode = 0;
 let playZoom = 1;
 const orbit = { yaw: 0, pitch: 0, x: 0, y: 0 };
@@ -343,6 +347,7 @@ let slowmo = false;
 let acc = 0;
 
 function setMode(m, instant) {
+  if (replay) { replay = null; document.body.classList.remove('replaying'); }
   if (m === 'play' && !lines.strokes.length) {
     toast('Draw from the blue start point first. There is no preset route.');
     return;
@@ -445,8 +450,10 @@ function onBack(r) {
 race.onBack = onBack;
 
 function leaders() {
+  if (replay && !replay.ff) return (replay.m.rider.state === 'crashed' ? replay.m.rider.person.p : replay.m.rider.sled.p).clone();
   const win = race.order[0];
   if (run.pulse > 0 && win) return win.sled.p.clone();
+  if (camMode === DIRECTOR && !watched && director.target()) return director.target().clone();
   const f = focusRider();
   if (f) return f.sled.p.clone();
   const act = sim.riders.filter((r) => r.state === 'riding' || (r.state === 'crashed' && !r.done));
@@ -475,16 +482,18 @@ function computePlayCam(dt, snap) {
   }
   let pos, look;
   let z = playZoom;
-  if (camMode === 0) {
+  // the director picks its own framing for each shot
+  const fm = replay ? replay.m.frame : camMode === DIRECTOR ? (director.shot?.frame ?? 0) : camMode;
+  if (fm === 0) {
     // upright screens swing round behind the pack, so the run fills the tall frame
     const up = clamp((1.15 - camera.aspect) / 0.6, 0, 1);
     if (innerHeight < 500) z *= 0.68; // a phone on its side is tiny, so get closer
     pos = _tmpV.set(focus.x - lerp(32, 66, up) * z, focus.y + lerp(56, 50, up) * z, focus.z * 0.25 + lerp(64, 30, up) * z);
     look = new THREE.Vector3(focus.x + lerp(8, 13, up), focus.y - lerp(2, 5, up), focus.z * 0.25);
-  } else if (camMode === 1) {
+  } else if (fm === 1) {
     pos = _tmpV.set(focus.x - 17 * z, focus.y + 8.5 * z, focus.z * 0.7);
     look = new THREE.Vector3(focus.x + 10, focus.y - 1.5, focus.z * 0.8);
-  } else if (camMode === 2) {
+  } else if (fm === 2) {
     pos = _tmpV.set(focus.x + 2, focus.y + 5 * z, 46 * z * clamp(1.1 / camera.aspect, 1, 2.2));
     look = new THREE.Vector3(focus.x + 4, focus.y, 0);
   } else {
@@ -564,6 +573,11 @@ function updateCamera(dt) {
 const run = { active: false, stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 };
 function resetRun() {
   watched = autoLead = null;
+  moments.length = 0;
+  pile.length = 0;
+  director.reset();
+  ticker.clear();
+  Object.assign(comm, { clock: 0, lead: null, places: [], photoCue: false });
   Object.assign(run, { stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 });
   resetStars();
   fx.clear(); glow.clear();
@@ -610,6 +624,9 @@ function showResults() {
   recordRace(roster.careers, sim.riders.map((r) => ({ i: r.i, place: race.order.indexOf(r) + 1 })));
   saveRoster();
   $('res-podium').innerHTML = race.podiumHTML();
+  const top = bestMoment(moments);
+  $('res-replay').hidden = !top;
+  if (top) $('res-replay-label').textContent = 'Replay ' + top.label;
   const w = race.order[0];
   $('res-title').textContent = w ? `${w.name} takes first.` : ratio > 0 ? 'The descent.' : 'A work in progress.';
   $('res-fin').textContent = `${run.finished}/${n}`;
@@ -694,8 +711,10 @@ function confetti(x, y, z, n = 60) {
 
 const CRASH_WORDS = ['Wipeout', 'Tumbled', 'Lost balance'];
 sim.on((type, r, a) => {
-  if (!run.active) return;
+  if (!run.active || replay?.ff) return;
   const p = r.state === 'crashed' ? r.person.p : r.sled.p;
+  director.note(type, r, a, run.time);
+  if (!replay) noteMoment(type, r, a);
   switch (type) {
     case 'go':
       if (r.i === 0) { audio.tone(392, 0.12, 'triangle', 0.08); audio.tone(784, 0.3, 'triangle', 0.08, 1, 0.1); }
@@ -707,11 +726,11 @@ sim.on((type, r, a) => {
       snowBurst(p, 26, 4.5, 0.6);
       popup(pick(CRASH_WORDS), p, '#e2463b');
       if (r === race.backed) buzz(60);
-      pickOut(r);
+      if (!replay) pickOut(r);
       break;
     case 'fall':
       popup('Off course', p, '#2f6fd6');
-      pickOut(r);
+      if (!replay) pickOut(r);
       break;
     case 'chute':
       if (audio.throttle('chute', 90)) { audio.burst(500, 0.22, 0.22, 0.7); audio.tone(260, 0.3, 'triangle', 0.05, 1.6); }
@@ -726,6 +745,10 @@ sim.on((type, r, a) => {
       confetti(course.finishX + 4, p.y, p.z, 40);
       {
         const place = race.onFinish(r, run.time);
+        if (place === 2 && run.time - race.order[0].finishTime < 0.15) {
+          race.photoFinish(race.order[0], r, run.time - race.order[0].finishTime);
+          ticker.say(`Photo finish! ${race.order[0].name} by ${(run.time - race.order[0].finishTime).toFixed(2)}s`, 4);
+        }
         if (place === 1) {
           race.showBanner(r);
           run.pulse = 1.6;
@@ -742,6 +765,7 @@ sim.on((type, r, a) => {
       break;
     case 'bigair':
       run.air = Math.max(run.air, a);
+      if (a >= 2.2) ticker.say(`${r.name} flies for ${a.toFixed(1)}s!`, 1.5);
       if (r === race.pickRider || r === race.leader) popup(`${a.toFixed(1)}s airborne`, p, '#506a79');
       break;
     case 'land':
@@ -757,6 +781,129 @@ sim.on((type, r, a) => {
       break;
   }
 });
+
+// ---------------------------------------------------------------------------
+// Broadcast: commentary, the race's best moment, and its replay
+// ---------------------------------------------------------------------------
+const moments = []; // { t0, t1, score, label, rider }
+const pile = []; // recent wipeouts, for pile-ups
+const comm = { clock: 0, lead: null, places: [], photoCue: false };
+const ord = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+// frame: how to shoot it (0 wide, 1 chase), as in computePlayCam. The side camera can end
+// up inside the valley walls, so replays never use it.
+function moment(t0, t1, score, label, rider, frame = 0) {
+  const m = { t0: Math.max(0.3, t0), t1, score: score + (rider === race.backed ? 0.8 : 0), label, rider, frame };
+  moments.push(m);
+  return m;
+}
+function noteMoment(type, r, a) {
+  const t = run.time;
+  if (type === 'bigair' && a >= 1.2) moment(t - a - 0.8, t + 1.2, 1 + a, `${r.name}’s ${a.toFixed(1)}s in the air`, r);
+  else if (type === 'flip') moment(t - 2, t + 1.2, 1.4 + a, `${r.name}’s ${a > 1 ? a + ' flips' : 'flip'}`, r);
+  else if (type === 'crash' && !r.finished) { // bumps in the finish pen aren't a story
+    while (pile.length && t - pile[0].t > 1.5) pile.shift();
+    pile.push({ t, r });
+    if (pile.length >= 3) {
+      if (pile.length === 3) ticker.say('Pile-up!', 2.2);
+      const first = pile[0];
+      if (pile.m && pile.m.first === first) Object.assign(pile.m, { t1: t + 1.5, score: 2 + pile.length * 0.5, label: `the ${pile.length}-rider pile-up` });
+      else { pile.m = moment(first.t - 1.5, t + 1.5, 2 + pile.length * 0.5, `the ${pile.length}-rider pile-up`, first.r, 0); pile.m.first = first; }
+    }
+  } else if (type === 'finish') {
+    const place = race.order.length + 1; // onFinish hasn't run yet
+    if (place === 1) comm.win = moment(t - 3, t + 1, 1.2, `${r.name}’s win`, r);
+    else if (place === 2 && comm.win && t - race.order[0].finishTime < 0.15) Object.assign(comm.win, { t1: t + 1, score: 6, label: 'the photo finish' });
+  }
+}
+// every half second: lead changes, your rider climbing, a close finish coming
+function commentate(dt) {
+  ticker.update(dt);
+  comm.clock -= dt;
+  if (comm.clock > 0 || !run.active || replay) return;
+  comm.clock = 0.5;
+  if (race.countdown > -2.5) return;
+  const rank = race.ranking();
+  const live = rank.filter(racing);
+  if (!race.order.length && live[0]) {
+    const lead = live[0];
+    if (comm.lead && lead !== comm.lead) ticker.say(lead === race.backed ? `Your rider ${lead.name} takes the lead!` : `${lead.name} takes the lead!`, lead === race.backed ? 2.5 : 2);
+    comm.lead = lead;
+    // a close finish coming: slow everything down for the line
+    const second = live[1];
+    if (!comm.photoCue && second && course.finishX - lead.sled.p.x < 14 && gapSeconds(second, lead) < 0.3) {
+      comm.photoCue = true;
+      run.pulse = Math.max(run.pulse, 1.4);
+      ticker.say('Photo finish coming…', 3);
+    }
+  }
+  const b = race.backed;
+  if (b && racing(b)) {
+    const i = rank.indexOf(b);
+    comm.places.push(i);
+    if (comm.places.length > 4) comm.places.shift();
+    if (comm.places[0] - i >= 3) { ticker.say(`${b.name} up to ${ord(i + 1)}!`, 2.4); comm.places = [i]; }
+  } else comm.places = [];
+}
+
+let replay = null; // { m, saved, t, ff, ending }
+function startReplay() {
+  const m = bestMoment(moments);
+  if (!m || replay) return;
+  audio.click();
+  replay = {
+    m, t: 0, ff: true,
+    saved: {
+      run: { ...run }, order: race.order.slice(), times: sim.riders.map((r) => r.finishTime),
+      stars: stars.map((s) => s.taken), backup: race.backup, spare: race.spare, spareT: race.spareT, watched,
+    },
+  };
+  hideResults();
+  document.body.classList.add('replaying');
+  $('replay-label').textContent = 'Replay · ' + m.label;
+  race.order = [];
+  for (const r of sim.riders) r.finishTime = 0;
+  sim.reset(sim.raceSeed);
+  run.time = 0;
+  resetStars();
+  fx.clear(); glow.clear();
+  for (const p of popups) p.el.remove();
+  popups.length = 0;
+  run.pulse = 0;
+  run.resultsShown = true;
+  watched = null;
+  acc = 0;
+}
+// after the moment, run the race on to where it ended, quietly, so the results still match
+function skipReplay() { if (replay && !replay.ending) { replay.ending = true; replay.ff = true; ticker.clear(); } }
+function stepReplay(rdt) {
+  const R = replay;
+  if (R.ff) {
+    const until = R.ending ? R.saved.run.time : R.m.t0;
+    for (let n = 0; n < 240 && R.t < until - 1e-9; n++) { sim.step(STEP); R.t += STEP; run.time = R.t; }
+    if (R.t < until - 1e-9) return;
+    if (R.ending) return endReplay();
+    R.ff = false;
+    computePlayCam(1, true);
+    return;
+  }
+  acc += rdt * 0.4;
+  for (let n = 0; acc >= STEP && n < 6; n++) { sim.step(STEP); acc -= STEP; R.t += STEP; run.time = R.t; }
+  if (R.t >= R.m.t1) skipReplay();
+}
+function endReplay() {
+  const S = replay.saved;
+  Object.assign(run, S.run);
+  race.order = S.order;
+  sim.riders.forEach((r, i) => (r.finishTime = S.times[i]));
+  stars.forEach((s, i) => { s.taken = S.stars[i]; s.pop = s.taken ? 1 : 0; s.obj.visible = !s.taken; s.obj.scale.setScalar(1); });
+  Object.assign(race, { backup: S.backup, spare: S.spare, spareT: S.spareT });
+  watched = S.watched;
+  replay = null;
+  document.body.classList.remove('replaying');
+  race.bannerEl.classList.add('hidden');
+  $('results').classList.remove('hidden');
+  document.body.classList.add('results');
+}
 
 function riderFx(dt) {
   let slide = 0, air = 0, speed = 0;
@@ -1335,6 +1482,7 @@ addEventListener('keydown', (e) => {
     canvas.style.cursor = panning ? 'grabbing' : 'grab';
     return;
   }
+  if (replay && (k === 'enter' || k === 'escape' || k === ' ')) { e.preventDefault(); skipReplay(); return; }
   if (k === 'enter' && !e.repeat && $('help').classList.contains('hidden')) {
     e.preventDefault(); togglePlay(); return;
   }
@@ -1503,6 +1651,8 @@ $('btn-fit').onclick = frameRoute;
 $('btn-new').onclick = newMountain;
 $('btn-daily').onclick = goDaily;
 $('res-share').onclick = shareResult;
+$('res-replay').onclick = startReplay;
+$('replay-skip').onclick = skipReplay;
 // rename your pick from the results card; the record stays with the rider
 $('res-podium').addEventListener('click', (e) => {
   const btn = e.target.closest('.rename');
@@ -1626,15 +1776,20 @@ function tick() {
   if (mode === 'play') {
     const go = race.update(rdt, t, course.finishX);
     if (run.pulse > 0) run.pulse -= rdt;
-    const ts = run.pulse > 0 ? 0.22 : slowmo ? 0.3 : 1;
-    if (go && !run.resultsShown) acc += rdt * ts;
-    let n = 0;
-    while (acc >= STEP && n < 6) {
-      sim.step(STEP);
-      acc -= STEP;
-      n++;
-      run.time += STEP;
+    const ts = replay ? 0.4 : run.pulse > 0 ? 0.22 : slowmo ? 0.3 : 1;
+    if (replay) stepReplay(rdt);
+    else {
+      if (go && !run.resultsShown) acc += rdt * ts;
+      let n = 0;
+      while (acc >= STEP && n < 6) {
+        sim.step(STEP);
+        acc -= STEP;
+        n++;
+        run.time += STEP;
+      }
     }
+    if (camMode === DIRECTOR && !replay) director.update(rdt, run.time, () => race.ranking(), race.backed);
+    commentate(rdt);
     riderFx(rdt * ts);
     if (frame % 3 === 0) painter.texture.needsUpdate = true;
     if (!run.resultsShown) {

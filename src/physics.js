@@ -16,6 +16,7 @@ const CHUTE_DROP = 6;
 const CHUTE_SINK = 4; // m/s
 const CHUTE_DRAG = 0.25; // forward speed lost per second
 export const CHUTE_TIME = 2;
+export const CHUTE_COOLDOWN = 2; // after one packs away, no new parachute for this long
 
 function clampLean(value) { return Math.max(-0.35, Math.min(0.35, value)); }
 
@@ -264,6 +265,7 @@ export class Rider {
     this.chute = false;
     this.chuteT = 0;
     this.chuteAge = 0;
+    this.chuteCool = 0;
     this.attach();
     this.syncModel(0);
   }
@@ -292,7 +294,7 @@ export class Rider {
     pb.agTimer = 0;
     this.sled.v.multiplyScalar(0.7);
     this.personQ.copy(this.q);
-    this.personW.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 6, -6 - Math.random() * 6);
+    this.personW.set((sim.rand() - 0.5) * 10, (sim.rand() - 0.5) * 6, -6 - sim.rand() * 6);
     this.scene.add(person);
     person.scale.setScalar(1.04 * person.userData.stature * 1.08);
     person.userData.arms.forEach((a) => (a.rotation.z = 2.8));
@@ -305,7 +307,7 @@ export class Rider {
       this.delay -= dt;
       if (this.delay <= 0) {
         this.state = 'riding';
-        b.v.set(7 + Math.random() * 1.5, 0, (Math.random() - 0.5) * 0.8);
+        b.v.set(7 + sim.rand() * 1.5, 0, (sim.rand() - 0.5) * 0.8);
         sim.emit('go', this);
       } else return;
     }
@@ -430,13 +432,14 @@ export class Rider {
 
   updateChute(dt, sim) {
     const b = this.sled;
+    if (this.chuteCool > 0) this.chuteCool -= dt;
     if (b.ground || this.state !== 'riding') {
       this.apex = b.p.y;
       if (this.chute) { this.chute = false; sim.emit('chuteaway', this); }
       return;
     }
     this.apex = Math.max(this.apex, b.p.y);
-    if (!this.chute && sim.parachutes && b.agTimer <= 0 && b.v.y < -10 && this.apex - b.p.y > CHUTE_DROP) {
+    if (!this.chute && sim.parachutes && !(this.chuteCool > 0) && b.agTimer <= 0 && b.v.y < -10 && this.apex - b.p.y > CHUTE_DROP) {
       this.chute = true;
       this.chuteT = 0;
       this.chuteAge = 0;
@@ -445,8 +448,9 @@ export class Rider {
     if (!this.chute) return;
     this.chuteAge += dt;
     if (this.chuteAge > CHUTE_TIME) {
-      // cut away: the next fall is measured from here
+      // cut away: the next fall is measured from here, after a cooldown
       this.chute = false;
+      this.chuteCool = CHUTE_COOLDOWN;
       this.apex = b.p.y;
       sim.emit('chuteaway', this);
       return;
@@ -560,7 +564,10 @@ export class Sim {
     this.reset();
   }
 
-  reset() {
+  // Each race draws from its own seed, so the same race can be run again exactly (replays).
+  reset(raceSeed = (Math.random() * 2 ** 32) >>> 0) {
+    this.raceSeed = raceSeed;
+    this.rand = mulberry32(raceSeed);
     this.time = 0;
     const n = this.riders.length;
     const perRow = Math.min(n > 20 ? 6 : 5, n);

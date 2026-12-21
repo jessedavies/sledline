@@ -344,7 +344,8 @@ button { touch-action: manipulation; }
   .touch #toast { bottom: calc(var(--b) + 68px); }
   .touch .card { width: min(720px, calc(100vw - var(--l) - var(--r))); padding: 20px 26px; max-height: calc(100dvh - 16px); display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; align-content: start; }
   .touch .card .eyebrow { margin-bottom: 8px; }
-  .touch #results { grid-template-areas: "eye grid" "title grid" "pod score" "pod btns"; grid-template-rows: auto auto auto 1fr; align-items: start; }
+  .touch #results { grid-template-areas: "eye grid" "title grid" "pod score" "pod replay" "pod btns"; grid-template-rows: auto auto auto auto 1fr; align-items: start; }
+  .touch .res-replay { grid-area: replay; margin: -4px 0 10px; }
   .touch #results .eyebrow { grid-area: eye; }
   .touch .res-title { grid-area: title; font-size: 25px; margin-bottom: 14px; }
   .touch #res-podium { grid-area: pod; margin: 0; }
@@ -389,3 +390,23 @@ button { touch-action: manipulation; }
 .touch .rename-input { font-size: 16px; } /* 16px stops iOS zooming in on focus */
 .touch .pick-line .rename svg { width: 14px; height: 14px; }
 .touch .pick-line .rename { min-height: 40px; margin: -10px 0; padding: 0 8px; vertical-align: middle; }
+
+/* broadcast: one line of commentary, the replay button and the replay badge */
+#ticker { position: fixed; top: 106px; left: 50%; transform: translateX(-50%) translateY(-6px); padding: 8px 15px; border-radius: 18px; font-size: 12px; font-weight: 500; color: var(--ink); white-space: nowrap; max-width: calc(100vw - 36px); overflow: hidden; text-overflow: ellipsis; pointer-events: none; opacity: 0; transition: opacity 0.25s, transform 0.25s; }
+#ticker.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+body:not(.playing) #ticker, .results #ticker { display: none; }
+.res-replay { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin: -12px 0 14px; padding: 9px 12px; border-radius: 12px; background: rgba(40, 58, 71, 0.06); color: var(--ink); font-size: 11px; font-weight: 500; }
+.res-replay:hover { background: rgba(40, 58, 71, 0.11); }
+.res-replay svg { width: 12px; height: 12px; fill: currentColor; stroke: none; flex: none; }
+.res-replay[hidden] { display: none; }
+#replay-badge { position: fixed; top: 22px; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 18px; font-size: 11px; font-weight: 500; z-index: 5; }
+.replaying #replay-badge { display: flex; }
+#replay-badge .rec { width: 8px; height: 8px; border-radius: 50%; background: #e2463b; animation: blink 1s steps(2) infinite; }
+#replay-badge button { padding: 6px 12px; border-radius: 12px; background: rgba(40, 58, 71, 0.9); color: #fff; font-weight: 600; }
+@keyframes blink { 50% { opacity: 0.2; } }
+.replaying #stats, .replaying #board, .replaying #playbar, .replaying #toolbar, .replaying #brand, .replaying #corner, .replaying .tag { visibility: hidden; }
+.touch #ticker { top: calc(var(--t) + 64px); font-size: 13px; }
+.touch .res-replay { font-size: 13px; min-height: 42px; }
+.touch #replay-badge { top: var(--t); font-size: 13px; padding: 4px 4px 4px 14px; }
+.touch #replay-badge button { min-height: 40px; padding: 0 16px; }
+@media (max-width: 700px), (max-height: 500px) { .touch.playing #ticker { top: auto; bottom: calc(var(--b) + 76px); } }

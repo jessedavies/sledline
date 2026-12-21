@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { generateCourse } from '../src/course.js';
-import { Body, Sim, stepBody, CHUTE_TIME } from '../src/physics.js';
+import { Body, Sim, stepBody, CHUTE_TIME, CHUTE_COOLDOWN } from '../src/physics.js';
 import { LineSystem, simplify, smoothPath, erasePath } from '../src/lines.js';
 
 const course = generateCourse(4242);
@@ -273,13 +273,15 @@ test('ordinary hops never open a parachute', () => {
   assert.ok(!events.includes('chute'));
 });
 
-test('a parachute only lasts a couple of seconds', () => {
+test('a parachute only lasts a couple of seconds, and waits before reopening', () => {
   const sim = new Sim(new THREE.Scene(), world([]));
   sim.setCount(1, 7);
   sim.parachutes = true;
   const r = sim.riders[0];
   const events = [];
-  sim.on((type) => events.push(type));
+  let clock = 0;
+  const times = [];
+  sim.on((type) => { events.push(type); times.push([type, clock]); });
   r.state = 'riding';
   r.sled.p.set(60, course.heightAt(60, 0) + 400, 0);
   r.sled.v.set(14, -12, 0);
@@ -288,11 +290,18 @@ test('a parachute only lasts a couple of seconds', () => {
   let openFor = 0, longest = 0;
   for (let t = 0; t < 8; t += 1 / 60) {
     sim.step(1 / 60);
+    clock += 1 / 60;
     openFor = r.chute ? openFor + 1 / 60 : 0;
     longest = Math.max(longest, openFor);
   }
   assert.ok(longest <= CHUTE_TIME + 0.05, `open for ${longest.toFixed(2)} s`);
   assert.ok(events.filter((e) => e === 'chute').length >= 2, 'and redeploys on a long fall');
+  // and a new one waits out the cooldown after the last packs away
+  for (let k = 1; k < times.length; k++) {
+    if (times[k][0] === 'chute' && times[k - 1][0] === 'chuteaway') {
+      assert.ok(times[k][1] - times[k - 1][1] >= CHUTE_COOLDOWN - 1e-6, `reopened after ${(times[k][1] - times[k - 1][1]).toFixed(2)} s`);
+    }
+  }
 });
 
 test('a stroke from the start pin runs flush off the deck, however the finger wobbled', async () => {
@@ -335,4 +344,25 @@ test('a wobbly start no longer costs riders', async () => {
   const before = lost(false), after = lost(true);
   assert.ok(before >= 6, `the lip costs riders without easing (${before})`);
   assert.ok(after <= 1, `and almost none with it (${after})`);
+});
+
+test('a race run again from its seed plays out exactly the same (replays depend on it)', () => {
+  const S = course.start;
+  const pts = [[S.x, S.y]];
+  for (let x = S.x + 1; x < S.x + 160; x += 1) pts.push([x, S.y - (x - S.x) * 0.3 + Math.sin(x / 5) * 1.5]);
+  const sim = new Sim(new THREE.Scene(), world(polyline(pts)));
+  sim.parachutes = true;
+  sim.setCount(20, 9);
+  const seed = sim.raceSeed;
+  const run = () => {
+    for (let i = 0; i < 60 * 14; i++) sim.step(1 / 60);
+    return { at: sim.riders.map((r) => [r.state, +r.sled.p.x.toFixed(4), +r.sled.p.y.toFixed(4)]) };
+  };
+  const first = run();
+  sim.reset(seed);
+  const again = run();
+  assert.deepEqual(again.at, first.at);
+  assert.ok(first.at.some(([st]) => st !== 'ready'), 'the race actually ran');
+  sim.reset();
+  assert.notEqual(sim.raceSeed, seed, 'a new race gets a new seed');
 });

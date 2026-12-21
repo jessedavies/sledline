@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { careerLine, formHTML, nickname } from './roster.js';
+import { gapSeconds, fmtGap } from './broadcast.js';
 
 const NAMES = [
   'Ottilie', 'Bjørn', 'Mika', 'Sven', 'Frida', 'Lars', 'Ingrid', 'Kai', 'Elsa', 'Tove', 'Rune', 'Astrid', 'Nils', 'Greta',
@@ -224,7 +225,7 @@ export class Race {
     this.sub.textContent = this.canPick
       ? touch ? 'Tap a rider to back them' : 'Choose your rider'
       : spare ? `${this.pickRider.name} is out · back a rider behind · ${Math.ceil(this.spareT)}s`
-      : pr ? `${this.backup ? 'Backup' : 'Your pick'}: ${pr.name} · ${pIdx + 1}${ordinal(pIdx + 1)}` : '';
+      : pr ? `${this.backup ? 'Backup' : 'Your pick'}: ${pr.name} · ${pIdx + 1}${ordinal(pIdx + 1)}${this.gapText(rank, pr, pIdx)}` : '';
     // while choosing, the pick's record helps you decide
     const card = this.canPick && this.pickRider && this.careers ? this.pickRider : null;
     const key = card ? card.i + ':' + card.name : '';
@@ -238,6 +239,24 @@ export class Race {
     this.leader = rank[0];
   }
 
+  // how close the race is around your rider: "0.4s behind, closing!" or "leads by 0.6s"
+  gapText(rank, r, i) {
+    const live = (o) => o && o.state === 'riding' && !o.finished;
+    if (!live(r) || this.countdown > -1) { this.gapTo = null; return ''; }
+    if (i === 0) {
+      this.gapTo = null;
+      const g = live(rank[1]) ? gapSeconds(rank[1], r) : Infinity;
+      return g < 0.15 ? ' · neck and neck' : g < Infinity ? ` · leads by ${fmtGap(g)}` : '';
+    }
+    const ahead = rank[i - 1];
+    if (!live(ahead)) { this.gapTo = null; return ''; }
+    const g = gapSeconds(r, ahead);
+    if (this.gapTo !== ahead) { this.gapTo = ahead; this.gapAvg = g; }
+    const closing = g > 0.05 && g < this.gapAvg - 0.06;
+    this.gapAvg += (g - this.gapAvg) * 0.25; // about a second of memory at 5 updates a second
+    return g < 0.15 ? ' · neck and neck' : ` · ${fmtGap(g)} back${closing ? ', closing!' : ''}`;
+  }
+
   showBanner(r) {
     const pr = this.backed;
     const mine = r === pr;
@@ -247,6 +266,13 @@ export class Race {
     void this.bannerEl.offsetWidth;
     this.bannerEl.classList.add('in');
     this.banner = 3.2;
+  }
+
+  // the runner-up crossed a hair behind: the banner says by how much
+  photoFinish(w, second, gap) {
+    this.bannerEl.querySelector('small').textContent = 'Photo finish';
+    this.bannerEl.querySelector('span').textContent = `by ${gap.toFixed(2)}s over ${second.name}`;
+    this.banner = Math.max(this.banner, 3);
   }
 
   // returns false while the countdown should hold the simulation
