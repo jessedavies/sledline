@@ -23,6 +23,9 @@
           <div class="mtn"><span id="mtn-name"></span><span id="seed" class="dim"></span></div>
         </div>
       </div>
+      <button id="btn-daily" class="icon" title="Today's mountain, the same for everyone (D)" aria-label="Today's mountain">
+        <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="3" /><path d="M4 10h16M9 3v4M15 3v4M8.5 16l2.5-3 2 2 2.5-3" /></svg>
+      </button>
       <button id="btn-new" class="icon" title="New mountain (N)" aria-label="New mountain">
         <svg viewBox="0 0 24 24"><path d="M19 8a8 8 0 1 0 1 8M19 3v5h-5" /></svg>
       </button>
@@ -92,8 +95,8 @@
         <div><i style="--line:#8b7aad"></i><b>Anti-grav</b><span>Loops &amp; ceilings</span></div>
         <div><i style="--line:#669885"></i><b>Bounce</b><span>Spring-loaded</span></div>
       </div>
-      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Tap a rider mid-race to watch them · Turn on <b>soft landings</b> (the parachute button) and long falls end in a parachute or hang glider</p>
-      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · ← → to switch riders, ↑ for the leader · P for soft landings: parachutes and hang gliders on long falls</p>
+      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Tap a rider mid-race to watch them · Turn on <b>soft landings</b> (the parachute button) and long falls end in a parachute or hang glider · The calendar button opens today’s mountain, the same for everyone · Share from the results to send your score or your route</p>
+      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · ← → to switch riders, ↑ for the leader · P for soft landings: parachutes and hang gliders on long falls · D for today’s mountain · Share from the results to challenge a friend</p>
       <button id="help-close" class="cta">Start drawing <span>→</span></button>
     </section>
 
@@ -109,9 +112,10 @@
         <div><span>Top speed</span><b id="res-speed">0 km/h</b></div>
         <div><span>Wipeouts</span><b id="res-crash">0</b></div>
       </div>
-      <div class="res-score"><span>Score</span><b id="res-score">0</b><em id="res-best"></em></div>
+      <div class="res-score"><span>Score</span><b id="res-score">0</b><em id="res-best"></em><div class="res-vs" id="res-vs"></div></div>
       <div class="res-btns">
         <button id="res-edit" class="cta ghost">Edit route <kbd>Esc</kbd></button>
+        <button id="res-share" class="cta ghost"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg>Share</button>
         <button id="res-again" class="cta">Ride again <kbd>Enter</kbd></button>
       </div>
     </section>

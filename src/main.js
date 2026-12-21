@@ -7,6 +7,7 @@ import { Particles, Snowfall } from './particles.js';
 import { Audio } from './audio.js';
 import { makeComposer } from './post.js';
 import { mountainName, clamp, lerp } from './rng.js';
+import { dateKey, dailySeed, dailyNumber, nextStreak, encodeRoute, decodeRoute, dailyText, challengeText } from './share.js';
 
 // ---------------------------------------------------------------------------
 // Renderer / scene
@@ -186,13 +187,17 @@ function loadMountain(newSeed) {
   lines.setTrackTexture(painter.texture);
   history.length = 0;
   try { lines.load(JSON.parse(localStorage.getItem('sledline:' + seed) || '[]')); } catch { /* ignore */ }
+  try { ghost = JSON.parse(localStorage.getItem('sledline:challenge:' + seed) || 'null'); } catch { ghost = null; }
   rebuildCaps();
   sceneSig = '[]';
   sim.setCount(riderCount, seed);
   race.assign(seed);
   buildStars();
   document.getElementById('mtn-name').textContent = mountainName(seed);
-  document.getElementById('seed').textContent = '#' + seed;
+  const daily = isDaily();
+  document.getElementById('seed').textContent = daily ? `Daily #${dailyNumber(dateKey())}` : '#' + seed;
+  document.getElementById('seed').classList.toggle('daily', !!daily);
+  document.getElementById('btn-daily').classList.toggle('on', !!daily);
   frameRoute();
   Object.assign(editCamS, editCam);
   resetRun();
@@ -226,6 +231,9 @@ for (const [k, t] of Object.entries(LINE_TYPES)) {
   capMats[k] = new THREE.MeshBasicMaterial({ color: t.color, toneMapped: false });
 }
 const capEdge = new THREE.MeshBasicMaterial({ color: '#1d2b44', toneMapped: false });
+// a friend's route from a challenge link: a soft band under your own lines, edit view only
+const ghostMat = new THREE.MeshBasicMaterial({ color: '#ff3d7f', transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false, fog: false });
+let ghost = null; // { strokes, score } for this mountain
 function strip(pts, w, z) {
   const pos = [], idx = [];
   for (let i = 0; i < pts.length; i++) {
@@ -259,10 +267,39 @@ function capFor(type, pts) {
   for (const m of g.children) m.renderOrder = m.material === capEdge ? 5 : 6;
   return g;
 }
+function dashes(pts, on, off) {
+  const out = [];
+  let cur = [pts[0]], left = on, drawing = true;
+  for (let i = 1; i < pts.length; i++) {
+    let [ax, ay] = pts[i - 1];
+    const [bx, by] = pts[i];
+    let seg = Math.hypot(bx - ax, by - ay);
+    while (seg > left) {
+      const t = left / seg;
+      ax += (bx - ax) * t; ay += (by - ay) * t;
+      seg -= left;
+      if (drawing) { cur.push([ax, ay]); out.push(cur); } else cur = [[ax, ay]];
+      drawing = !drawing;
+      left = drawing ? on : off;
+    }
+    left -= seg;
+    if (drawing) cur.push([bx, by]);
+  }
+  if (drawing && cur.length > 1) out.push(cur);
+  return out;
+}
 function rebuildCaps() {
   capStrips.children.forEach(disposeTree);
   capStrips.clear();
   for (const s of lines.strokes) capStrips.add(capFor(s.type, s.pts));
+  // dashed, so it never reads as a line riders can use
+  for (const s of ghost?.strokes || []) {
+    for (const dash of dashes(s.pts, 2.2 * capScale, 1.4 * capScale)) {
+      const m = new THREE.Mesh(strip(dash, 0.3 * capScale, 0.02), ghostMat);
+      m.renderOrder = 4;
+      capStrips.add(m);
+    }
+  }
 }
 function updateCapScale() {
   const want = Math.max(1, (metresPerPixel(editCamS.dist) * (touchMode ? 2.6 : 1.7)) / 0.19);
@@ -481,7 +518,7 @@ function updateCamera(dt) {
   scene.background = reveal < 0.02 ? new THREE.Color('#e3ebef') : HORIZON;
   sky.visible = reveal > 0.02;
   capStrips.visible = reveal < 0.5;
-  for (const m of [capEdge, ...Object.values(capMats)]) m.depthTest = reveal > 0.02;
+  for (const m of [capEdge, ghostMat, ...Object.values(capMats)]) m.depthTest = reveal > 0.02;
   // shadow camera follows the action
   const sc = mode === 'play' ? focus : look;
   sun.target.position.copy(sc);
@@ -556,6 +593,19 @@ function showResults() {
   $('res-speed').textContent = Math.round(run.top * 3.6) + ' km/h';
   $('res-crash').textContent = run.crashes;
   $('res-score').textContent = sc;
+  let streak = 0;
+  if (isDaily()) {
+    let prev = null;
+    try { prev = JSON.parse(localStorage.getItem('sledline:streak') || 'null'); } catch { /* ignore */ }
+    const st = nextStreak(prev, dateKey());
+    localStorage.setItem('sledline:streak', JSON.stringify(st));
+    streak = st.count;
+  }
+  run.share = { score: sc, streak };
+  $('res-vs').textContent = ghost
+    ? sc > ghost.score ? `You beat their ${ghost.score.toLocaleString('en')} by ${(sc - ghost.score).toLocaleString('en')}!` : `Score to beat: ${ghost.score.toLocaleString('en')}`
+    : isDaily() ? `Daily #${dailyNumber(dateKey())}${streak > 1 ? ` · ${streak}-day streak` : ''}` : '';
+  $('res-vs').classList.toggle('won', !!ghost && sc > ghost.score);
   $('results').classList.remove('hidden');
   $('results').scrollTop = 0;
   document.body.classList.add('results');
@@ -1265,6 +1315,7 @@ addEventListener('keydown', (e) => {
   if (k === 't') { toggleSlow(); return; }
   if (k === 'm') { toggleMute(); return; }
   if (k === 'n') { newMountain(); return; }
+  if (k === 'd') { goDaily(); return; }
   if (k === '?' || k === 'h') { toggleHelp(); return; }
   if (k === 'r' && mode === 'play') { setMode('play'); return; }
   if (mode === 'play' && run.active && !race.canPick && ['arrowleft', 'arrowright', 'arrowup'].includes(k)) {
@@ -1326,6 +1377,77 @@ function toggleMute() {
   $('btn-sound').setAttribute('aria-label', audio.muted ? 'Unmute sound' : 'Mute sound');
   localStorage.setItem('sledline:muted', audio.muted ? '1' : '');
 }
+// ---------------------------------------------------------------------------
+// Daily mountain and sharing
+// ---------------------------------------------------------------------------
+const isDaily = () => seed === dailySeed(dateKey());
+const baseUrl = () => location.origin + location.pathname;
+function goDaily() {
+  audio.init();
+  if (isDaily()) { toast(`This is today's mountain, Daily #${dailyNumber(dateKey())}.`); return; }
+  const previous = lines.strokes.length ? seed : 0;
+  loadMountain(dailySeed(dateKey()));
+  const msg = `Daily #${dailyNumber(dateKey())}: ${mountainName(seed)}. Same mountain for everyone today.`;
+  if (previous) toast(msg, 'Go back', () => loadMountain(previous));
+  else toast(msg);
+}
+async function shareResult() {
+  audio.click();
+  const n = sim.riders.length;
+  let text;
+  if (isDaily()) {
+    const key = dateKey();
+    const pick = race.pickRider;
+    text = dailyText({
+      number: dailyNumber(key), finished: run.finished, crashed: run.crashes, total: n,
+      stars: run.stars, starTotal: stars.length, pickPlace: pick && pick.finished ? race.order.indexOf(pick) + 1 : 0,
+      score: run.share.score, streak: run.share.streak, url: `${baseUrl()}#d=${key}`,
+    });
+  } else {
+    const code = await encodeRoute({ seed, score: run.share.score, strokes: lines.serialize() });
+    text = challengeText({ mountain: mountainName(seed), score: run.share.score, url: `${baseUrl()}#r=${code}` });
+  }
+  try {
+    if (navigator.share && touchMode) { await navigator.share({ text }); return; }
+    await navigator.clipboard.writeText(text);
+    toast(isDaily() ? 'Result copied. Paste it in a chat.' : 'Challenge link copied. Send it to a friend.');
+  } catch (err) {
+    if (err?.name !== 'AbortError') toast('Could not share from this browser.');
+  }
+}
+// #d=2026-12-21 opens that day's mountain; #r=… opens someone's route to beat
+async function openLink() {
+  const h = location.hash.slice(1);
+  const [k, v] = [h.slice(0, 2), h.slice(2)];
+  if (k !== 'd=' && k !== 'r=') return;
+  window.history.replaceState(null, '', location.pathname + location.search);
+  if (k === 'd=') {
+    if (!/^\d{4}-\d\d-\d\d$/.test(v)) return;
+    loadMountain(dailySeed(v));
+    toast(v === dateKey() ? `Daily #${dailyNumber(v)}: ${mountainName(seed)}` : `Daily #${dailyNumber(v)} from ${v}: ${mountainName(seed)}`);
+    return;
+  }
+  let route;
+  try { route = await decodeRoute(v); } catch (err) {
+    toast(err.message === 'browser too old' ? 'This browser can’t open route links. Try updating it.' : 'That route link looks broken.');
+    return;
+  }
+  loadMountain(route.seed);
+  const mine = routeSnapshot();
+  ghost = { score: route.score, strokes: route.strokes };
+  localStorage.setItem('sledline:challenge:' + seed, JSON.stringify(ghost));
+  lines.load(route.strokes);
+  if (mine.length) history.push(mine);
+  rebuildCaps();
+  save();
+  frameRoute();
+  updateHint();
+  const msg = `Their route on ${mountainName(seed)}. Score to beat: ${route.score.toLocaleString('en')}. Ride it, then try to do better.`;
+  if (mine.length) toast(msg, 'Use my route', undo);
+  else toast(msg);
+}
+addEventListener('hashchange', openLink);
+
 function newMountain() {
   audio.init();
   const previous = lines.strokes.length ? seed : 0;
@@ -1350,6 +1472,8 @@ $('btn-clear').onclick = () => {
 };
 $('btn-fit').onclick = frameRoute;
 $('btn-new').onclick = newMountain;
+$('btn-daily').onclick = goDaily;
+$('res-share').onclick = shareResult;
 $('btn-cam').onclick = cycleCam;
 $('btn-slow').onclick = toggleSlow;
 $('btn-chute').onclick = toggleChutes;
@@ -1398,7 +1522,8 @@ function resize() {
 }
 addEventListener('resize', resize);
 
-loadMountain(seed);
+loadMountain(params.has('daily') ? dailySeed(dateKey()) : seed);
+openLink();
 setTool('static');
 resize();
 if (!localStorage.getItem('sledline:seenHelp') && !params.has('capture')) $('help').classList.remove('hidden');
