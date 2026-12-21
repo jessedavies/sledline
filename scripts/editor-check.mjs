@@ -49,7 +49,9 @@ try {
   await page.keyboard.up('Shift');
   let route = await page.evaluate(() => window.__sledline.lines.serialize());
   assert.equal(route.length, 1);
-  assert.deepEqual(route[0].pts[0], start.map((v) => +v.toFixed(2)));
+  // a stroke from the start pin snaps to it, then gets a flush run-off back onto the deck
+  assert.ok(route[0].pts[0][0] < start[0] - 1, 'the line runs back onto the start deck');
+  assert.ok(route[0].pts.some(([x, y]) => Math.abs(x - start[0]) < 0.01 && Math.abs(y - start[1]) < 0.3), 'and passes the start pin');
   assert.ok(Math.hypot(route[0].pts.at(-1)[0] - end[0], route[0].pts.at(-1)[1] - end[1]) < 0.03);
 
   await page.locator('[data-tool="boost"]').click();

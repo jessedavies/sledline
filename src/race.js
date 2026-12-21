@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { careerLine, formHTML, nickname } from './roster.js';
 
 const NAMES = [
   'Ottilie', 'Bjørn', 'Mika', 'Sven', 'Frida', 'Lars', 'Ingrid', 'Kai', 'Elsa', 'Tove', 'Rune', 'Astrid', 'Nils', 'Greta',
@@ -12,6 +13,7 @@ const NAMES = [
 const SMALL = matchMedia('(max-width: 700px), (max-height: 500px)');
 
 const fmtTime = (s) => s.toFixed(2) + 's';
+const SPARE_TIME = 8; // seconds to choose a backup once your pick is out
 
 export class Race {
   constructor({ sim, scene, camera, audio }) {
@@ -33,6 +35,11 @@ export class Race {
     this.bannerEl = document.getElementById('banner');
     this.tagPick = document.getElementById('tag-pick');
     this.tagLead = document.getElementById('tag-lead');
+    this.cardEl = document.getElementById('board-card');
+    this.careers = null;
+    this.backup = null;
+    this.spare = null;
+    this.spareT = 0;
 
     // gold marker above your pick
     const g = new THREE.Group();
@@ -49,17 +56,11 @@ export class Race {
     this.marker = g;
   }
 
-  assign(seed) {
+  // the same riders on every mountain; renames come from the roster
+  assign(names = {}) {
     const n = this.sim.riders.length;
-    const pool = NAMES.slice();
-    let s = seed * 7919 + 13;
-    for (let i = pool.length - 1; i > 0; i--) {
-      s = (s * 16807) % 2147483647;
-      const j = s % (i + 1);
-      [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
     this.sim.riders.forEach((r, i) => {
-      r.name = pool[i % pool.length];
+      r.name = names[i] || NAMES[i % NAMES.length];
       r.bib = i + 1;
     });
     if (this.pick >= n) this.pick = -1;
@@ -68,6 +69,32 @@ export class Race {
   }
 
   get pickRider() { return this.sim.riders[this.pick] || null; }
+  // who you're cheering for right now: your pick, or your backup once they're out
+  get backed() { return this.backup || this.pickRider; }
+
+  // Second chance: once your pick is out, you have a few seconds to back one of the
+  // riders who were behind them when they went down, for half the bonus.
+  get spareOpen() {
+    const pr = this.pickRider;
+    return this.active && this.countdown <= 0 && !this.backup && !!pr && !pr.finished && this.spareT > 0;
+  }
+  canBack(r) {
+    return this.spareOpen && this.spare.has(r) && r.state === 'riding' && !r.finished;
+  }
+  pickOut(r) {
+    if (r !== this.pickRider || this.spare) return;
+    this.spare = new Set(this.sim.riders.filter((o) => o !== r && o.state === 'riding' && !o.finished && o.sled.p.x < r.sled.p.x));
+    this.spareT = SPARE_TIME;
+    this.boardTimer = 0;
+  }
+  back(r) {
+    if (!this.canBack(r)) return false;
+    this.backup = r;
+    this.audio.tone(784, 0.12, 'triangle', 0.08);
+    this.audio.tone(1046, 0.16, 'triangle', 0.07, 1, 0.07);
+    this.boardTimer = 0;
+    return true;
+  }
 
   setPick(i) {
     if (i === this.pick || !this.sim.riders[i]) return;
@@ -80,6 +107,9 @@ export class Race {
 
   start() {
     this.order = [];
+    this.backup = null;
+    this.spare = null;
+    this.spareT = 0;
     this.active = true;
     this.countdown = 3.4;
     this.lastBeep = 4;
@@ -93,6 +123,7 @@ export class Race {
 
   stop() {
     this.active = false;
+    this.backup = null;
     this.order = [];
     this.countdown = 0;
     this.board.classList.add('hidden');
@@ -150,7 +181,7 @@ export class Race {
       el.className = 'brow';
       el.innerHTML = '<span class="pos"></span><i></i><span class="nm"></span><span class="st"></span>';
       el.querySelector('i').style.background = r.color;
-      el.onclick = () => { if (this.canPick) this.setPick(r.i); };
+      el.onclick = () => { if (this.canPick) this.setPick(r.i); else if (this.back(r)) this.onBack?.(r); };
       this.list.appendChild(el);
       this.rows.set(r, el);
     }
@@ -159,7 +190,8 @@ export class Race {
 
   updateBoard(finishX) {
     const rank = this.ranking();
-    const pr = this.pickRider;
+    const pr = this.backed;
+    const spare = this.spareOpen;
     const touch = document.body.classList.contains('touch');
     const TOP = SMALL.matches ? 3 : 7;
     // finger-sized rows while you can still pick, tighter once they're off
@@ -179,8 +211,9 @@ export class Race {
       el.querySelector('.nm').textContent = r.name;
       el.querySelector('.st').textContent = this.status(r, finishX);
       el.classList.toggle('mine', r === pr);
-      el.classList.toggle('selectable', this.canPick);
-      el.disabled = !this.canPick;
+      const can = this.canPick || (spare && this.canBack(r));
+      el.classList.toggle('selectable', can);
+      el.disabled = !can;
       el.setAttribute('aria-pressed', String(r === pr));
       el.setAttribute('aria-label', `Back ${r.name}, rider ${r.bib}`);
       el.classList.toggle('done', r.finished);
@@ -190,12 +223,23 @@ export class Race {
     this.list.style.height = shown.length * pitch + (shown.length > TOP ? 8 : 0) + 'px';
     this.sub.textContent = this.canPick
       ? touch ? 'Tap a rider to back them' : 'Choose your rider'
-      : pr ? `Your pick: ${pr.name} · ${pIdx + 1}${ordinal(pIdx + 1)}` : '';
+      : spare ? `${this.pickRider.name} is out · back a rider behind · ${Math.ceil(this.spareT)}s`
+      : pr ? `${this.backup ? 'Backup' : 'Your pick'}: ${pr.name} · ${pIdx + 1}${ordinal(pIdx + 1)}` : '';
+    // while choosing, the pick's record helps you decide
+    const card = this.canPick && this.pickRider && this.careers ? this.pickRider : null;
+    const key = card ? card.i + ':' + card.name : '';
+    if (key !== this.cardKey) {
+      this.cardKey = key;
+      const c = card && this.careers[card.i];
+      const nick = nickname(c);
+      this.cardEl.innerHTML = card ? `<b>${card.name}${nick ? ` <em>${nick}</em>` : ''}</b><span>${careerLine(c)}</span>${formHTML(c)}` : '';
+      this.cardEl.classList.toggle('hidden', !card);
+    }
     this.leader = rank[0];
   }
 
   showBanner(r) {
-    const pr = this.pickRider;
+    const pr = this.backed;
     const mine = r === pr;
     this.bannerEl.innerHTML = `<small>First across the line</small><b><i style="background:${r.color}"></i>${r.name}</b><span>${mine ? 'Your rider · +1,000' : `Rider ${r.bib} · ${fmtTime(r.finishTime)}`}</span>`;
     this.bannerEl.classList.toggle('mine', mine);
@@ -224,6 +268,7 @@ export class Race {
     }
     if (this.countdown <= 0) this.countdown -= rdt;
 
+    if (this.spareT > 0) { this.spareT -= rdt; if (this.spareT <= 0) this.boardTimer = 0; }
     if (this.banner > 0) {
       this.banner -= rdt;
       if (this.banner <= 0) this.bannerEl.classList.add('hidden');
@@ -232,7 +277,7 @@ export class Race {
     this.boardTimer -= rdt;
     if (this.boardTimer <= 0) { this.boardTimer = 0.2; this.updateBoard(finishX); }
 
-    const pr = this.pickRider;
+    const pr = this.backed;
     if (pr && pr.state !== 'lost') {
       const p = pr.state === 'crashed' ? pr.person.p : pr.sled.p;
       this.marker.visible = true;
@@ -263,16 +308,21 @@ export class Race {
     if (pr) {
       const pl = rank.indexOf(pr) + 1;
       const txt = pr.finished ? `finished ${pl}${ordinal(pl)}` : pr.state === 'crashed' ? 'wiped out' : 'did not finish';
-      h += `<div class="pick-line">Your pick <b>${pr.name}</b> ${txt}${pr === this.order[0] ? ' — +1000!' : this.order.indexOf(pr) > 0 && this.order.indexOf(pr) < 3 ? ' — +400' : ''}</div>`;
+      const bu = this.backup;
+      const result = (r) => { const pl = rank.indexOf(r) + 1; return r.finished ? `finished ${pl}${ordinal(pl)}` : r.state === 'crashed' ? 'wiped out' : 'did not finish'; };
+      const b = this.bonus();
+      h += `<div class="pick-line">Your pick <button type="button" class="rename" data-i="${pr.i}" title="Rename ${pr.name}"><b>${pr.name}</b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" /></svg></button> ${txt}`
+        + (bu ? ` · backup <b>${bu.name}</b> ${result(bu)}` : '') + (b ? ` — +${b.toLocaleString('en')}${b === 1000 ? '!' : ''}` : '') + '</div>';
     }
     return h;
   }
 
   bonus() {
-    const pr = this.pickRider;
+    const pr = this.backed;
     if (!pr) return 0;
     const k = this.order.indexOf(pr);
-    return k === 0 ? 1000 : k > 0 && k < 3 ? 400 : 0;
+    const full = k === 0 ? 1000 : k > 0 && k < 3 ? 400 : 0;
+    return this.backup ? full / 2 : full;
   }
 }
 

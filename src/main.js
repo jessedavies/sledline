@@ -7,6 +7,7 @@ import { Particles, Snowfall } from './particles.js';
 import { Audio } from './audio.js';
 import { makeComposer } from './post.js';
 import { mountainName, clamp, lerp } from './rng.js';
+import { ROSTER_SEED, recordRace, headline, cleanName } from './roster.js';
 import { dateKey, dailySeed, dailyNumber, nextStreak, encodeRoute, decodeRoute, dailyText, challengeText } from './share.js';
 
 // ---------------------------------------------------------------------------
@@ -111,6 +112,10 @@ const race = new Race({ sim, scene, camera, audio });
 let seed = +(params.get('seed') || localStorage.getItem('sledline:seed') || 1 + Math.floor(Math.random() * 99999));
 let course, painter, courseScene;
 let riderCount = clamp(+(localStorage.getItem('sledline:riders') || 30), 1, 80);
+// the same riders race every mountain; their careers and any renames persist
+const roster = { names: {}, careers: {} };
+try { Object.assign(roster, JSON.parse(localStorage.getItem('sledline:roster') || '{}')); } catch { /* fresh roster */ }
+const saveRoster = () => localStorage.setItem('sledline:roster', JSON.stringify(roster));
 const capStrips = new THREE.Group();
 scene.add(capStrips);
 const starGroup = new THREE.Group();
@@ -190,8 +195,8 @@ function loadMountain(newSeed) {
   try { ghost = JSON.parse(localStorage.getItem('sledline:challenge:' + seed) || 'null'); } catch { ghost = null; }
   rebuildCaps();
   sceneSig = '[]';
-  sim.setCount(riderCount, seed);
-  race.assign(seed);
+  sim.setCount(riderCount, ROSTER_SEED);
+  race.assign(roster.names);
   buildStars();
   document.getElementById('mtn-name').textContent = mountainName(seed);
   const daily = isDaily();
@@ -362,7 +367,10 @@ function setMode(m, instant) {
     sim.reset();
     Object.assign(orbit, { yaw: 0, pitch: 0, x: 0, y: 0 });
     run.active = true;
+    race.careers = roster.careers;
     race.start();
+    const story = headline(sim.riders, roster.careers, race.pick);
+    if (story) toast(story, null, null, 3400);
     focus.set(0, course.heightAt(0, 0), 0);
     if (instant) { computePlayCam(1, true); }
   } else {
@@ -417,8 +425,24 @@ function watchAt(cx, cy) {
     const d = ((v.x * 0.5 + 0.5) * innerWidth - cx) ** 2 + ((-v.y * 0.5 + 0.5) * innerHeight - cy) ** 2;
     if (d < bd) { bd = d; best = r; }
   }
+  if (best && race.back(best)) { onBack(best); return; }
   if (best) watch(best === watched ? null : best);
 }
+// your pick is out: offer one backup from the riders still behind them
+function pickOut(r) {
+  if (r !== race.pickRider || race.backup) return;
+  race.pickOut(r);
+  if (!sim.riders.some((o) => race.canBack(o))) return;
+  toast(touchMode
+    ? `${r.name} is out. Tap a rider who was behind them to back them for half points.`
+    : `${r.name} is out. Click a rider who was behind them, or B for the one on camera, to back them for half points.`, null, null, 4500);
+}
+function onBack(r) {
+  watched = r;
+  buzz(12);
+  toast(`Backing ${r.name} for half points`);
+}
+race.onBack = onBack;
 
 function leaders() {
   const win = race.order[0];
@@ -583,6 +607,8 @@ function showResults() {
   $('res-best').textContent = sc > best && sc > 0 ? 'Personal best' : best ? `Best ${best}` : '';
   if (sc > best) localStorage.setItem(key, String(sc));
   const ratio = run.finished / n;
+  recordRace(roster.careers, sim.riders.map((r) => ({ i: r.i, place: race.order.indexOf(r) + 1 })));
+  saveRoster();
   $('res-podium').innerHTML = race.podiumHTML();
   const w = race.order[0];
   $('res-title').textContent = w ? `${w.name} takes first.` : ratio > 0 ? 'The descent.' : 'A work in progress.';
@@ -680,15 +706,17 @@ sim.on((type, r, a) => {
       audio.crash();
       snowBurst(p, 26, 4.5, 0.6);
       popup(pick(CRASH_WORDS), p, '#e2463b');
-      if (r === race.pickRider) buzz(60);
+      if (r === race.backed) buzz(60);
+      pickOut(r);
       break;
     case 'fall':
       popup('Off course', p, '#2f6fd6');
+      pickOut(r);
       break;
     case 'chute':
       if (audio.throttle('chute', 90)) { audio.burst(500, 0.22, 0.22, 0.7); audio.tone(260, 0.3, 'triangle', 0.05, 1.6); }
-      if (r === race.pickRider || r === race.leader) popup(r.gear === 'glider' ? 'Hang glider!' : 'Parachute!', p, '#1d8565');
-      if (r === race.pickRider) buzz(20);
+      if (r === race.backed || r === race.leader) popup('Parachute!', p, '#1d8565');
+      if (r === race.backed) buzz(20);
       break;
     case 'finish':
       run.finished++;
@@ -1281,7 +1309,7 @@ function undo() {
   updateHint();
 }
 
-function toast(msg, action, run) {
+function toast(msg, action, run, ms) {
   const t = $('toast');
   t.textContent = msg;
   if (action) {
@@ -1293,7 +1321,7 @@ function toast(msg, action, run) {
   t.classList.toggle('actionable', !!action);
   t.classList.add('show');
   clearTimeout(toast.h);
-  toast.h = setTimeout(() => t.classList.remove('show'), action ? 6000 : 1900);
+  toast.h = setTimeout(() => t.classList.remove('show'), ms || (action ? 6000 : 1900));
 }
 
 addEventListener('keydown', (e) => {
@@ -1312,6 +1340,7 @@ addEventListener('keydown', (e) => {
   }
   if (k === 'escape') { if (!$('help').classList.contains('hidden')) closeHelp(); else if (mode === 'play') togglePlay(); return; }
   if (k === 'c' && mode === 'play') { cycleCam(); return; }
+  if (k === 'b' && mode === 'play') { const f = focusRider(); if (f && race.back(f)) onBack(f); return; }
   if (k === 't') { toggleSlow(); return; }
   if (k === 'm') { toggleMute(); return; }
   if (k === 'n') { newMountain(); return; }
@@ -1358,7 +1387,7 @@ function toggleSlow() {
   $('btn-slow').setAttribute('aria-pressed', String(slowmo));
   audio.click();
 }
-// Soft landings: riders who drop a long way open a parachute or hang glider instead of wiping out
+// Soft landings: riders who drop a long way open a parachute instead of wiping out
 function setChutes(on) {
   sim.parachutes = on;
   $('btn-chute').classList.toggle('on', on);
@@ -1368,7 +1397,7 @@ function setChutes(on) {
 function toggleChutes() {
   setChutes(!sim.parachutes);
   audio.click();
-  toast(sim.parachutes ? 'Soft landings on. Long falls end in a parachute or hang glider.' : 'Soft landings off.');
+  toast(sim.parachutes ? 'Soft landings on. Riders open a parachute on long falls.' : 'Soft landings off.');
 }
 function toggleMute() {
   audio.init();
@@ -1474,6 +1503,35 @@ $('btn-fit').onclick = frameRoute;
 $('btn-new').onclick = newMountain;
 $('btn-daily').onclick = goDaily;
 $('res-share').onclick = shareResult;
+// rename your pick from the results card; the record stays with the rider
+$('res-podium').addEventListener('click', (e) => {
+  const btn = e.target.closest('.rename');
+  if (!btn) return;
+  const r = sim.riders[+btn.dataset.i];
+  const input = document.createElement('input');
+  input.className = 'rename-input';
+  input.value = r.name;
+  input.maxLength = 14;
+  input.setAttribute('aria-label', `New name for ${r.name}`);
+  btn.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const commit = (keep) => {
+    if (done) return;
+    done = true;
+    const name = cleanName(input.value);
+    if (keep && name && name !== r.name) {
+      roster.names[r.i] = name;
+      saveRoster();
+      race.assign(roster.names);
+      toast(`Rider ${r.i + 1} is now ${name}`);
+    }
+    $('res-podium').innerHTML = race.podiumHTML();
+  };
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') commit(true); if (ev.key === 'Escape') { ev.stopPropagation(); commit(false); } });
+  input.addEventListener('blur', () => commit(true));
+});
 $('btn-cam').onclick = cycleCam;
 $('btn-slow').onclick = toggleSlow;
 $('btn-chute').onclick = toggleChutes;
@@ -1487,8 +1545,8 @@ const setRiders = (n) => {
   riderCount = clamp(n, 1, 80);
   $('r-count').textContent = riderCount;
   localStorage.setItem('sledline:riders', String(riderCount));
-  sim.setCount(riderCount, seed);
-  race.assign(seed);
+  sim.setCount(riderCount, ROSTER_SEED);
+  race.assign(roster.names);
   audio.click();
 };
 $('r-minus').onclick = () => setRiders(riderCount - (riderCount > 10 ? 5 : 1));

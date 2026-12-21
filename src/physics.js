@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LANE_HALF } from './course.js';
 import { mulberry32 } from './rng.js';
-import { buildRiderModel, buildCanopy, buildGlider } from './rider.js';
+import { buildRiderModel, buildCanopy } from './rider.js';
 
 export const G = 14;
 const DRAG = 0.0042;
@@ -9,17 +9,13 @@ const LINE_T = 0.13;
 const RAIL_R = 0.09;
 const CRASH_IMPACT = 19;
 const AG_TANGENT = 0.4;
-// Soft landings (a setting): a parachute or hang glider opens once a rider has dropped
-// this far from the top of a jump
+// Soft landings (a setting): a parachute opens once a rider has dropped this far from
+// the top of a jump. It only lasts CHUTE_TIME, so it breaks a fall without stalling the
+// race; a rider who then falls another CHUTE_DROP gets a fresh one.
 const CHUTE_DROP = 6;
-const GEAR = {
-  // sink: falling speed, m/s. drag: forward speed lost per second. cruise: forward speed it holds.
-  chute: { sink: 4, drag: 0.25, cruise: 0 },
-  glider: { sink: 2.2, drag: 0.05, cruise: 13 },
-  // a glider only has lift for so long; then it stalls into a slow, draggy drift
-  stalled: { sink: 4.5, drag: 0.7, cruise: 0 },
-};
-export const GLIDE_TIME = 2.5;
+const CHUTE_SINK = 4; // m/s
+const CHUTE_DRAG = 0.25; // forward speed lost per second
+export const CHUTE_TIME = 2;
 
 function clampLean(value) { return Math.max(-0.35, Math.min(0.35, value)); }
 
@@ -240,7 +236,6 @@ export class Rider {
     this.nerve = 0.75 + rand() * 0.5;
     this.phase = rand() * Math.PI * 2;
     this.sled.dragFactor = 0.86 + rand() * 0.28;
-    this.gear = rand() < 0.5 ? 'chute' : 'glider'; // what they carry for soft landings
   }
 
   reset(x, z, delay) {
@@ -449,12 +444,16 @@ export class Rider {
     }
     if (!this.chute) return;
     this.chuteAge += dt;
-    const g = GEAR[this.stalled ? 'stalled' : this.gear];
-    if (b.v.y < -g.sink) b.v.y += (-g.sink - b.v.y) * (1 - Math.exp(-dt * 4));
-    // a hang glider trades height for speed: it picks up a cruise speed down the hill
-    if (b.v.x < g.cruise) b.v.x += (g.cruise - b.v.x) * (1 - Math.exp(-dt * 1.5));
-    else b.v.x *= Math.exp(-dt * g.drag);
-    b.v.z *= Math.exp(-dt * Math.max(g.drag, 0.6));
+    if (this.chuteAge > CHUTE_TIME) {
+      // cut away: the next fall is measured from here
+      this.chute = false;
+      this.apex = b.p.y;
+      sim.emit('chuteaway', this);
+      return;
+    }
+    if (b.v.y < -CHUTE_SINK) b.v.y += (-CHUTE_SINK - b.v.y) * (1 - Math.exp(-dt * 4));
+    b.v.x *= Math.exp(-dt * CHUTE_DRAG);
+    b.v.z *= Math.exp(-dt * 0.6);
   }
 
   land(sim) {
@@ -506,15 +505,13 @@ export class Rider {
     }
   }
 
-  get stalled() { return this.gear === 'glider' && this.chuteAge > GLIDE_TIME; }
-
   syncChute(t, dt) {
     // pops open with a little overshoot, packs away fast on touchdown
     this.chuteT = this.chute ? Math.min(1, this.chuteT + dt / 0.35) : Math.max(0, this.chuteT - dt / 0.18);
     let c = this.model.canopy;
     if (!c) {
       if (this.chuteT <= 0) return;
-      c = this.model.canopy = this.gear === 'glider' ? buildGlider(this.color) : buildCanopy(this.color);
+      c = this.model.canopy = buildCanopy(this.color);
       this.model.root.add(c);
     }
     c.visible = this.chuteT > 0;
@@ -522,10 +519,8 @@ export class Rider {
     const k = this.chuteT - 1;
     const s = this.chute ? 1 + 2.7 * k ** 3 + 1.7 * k ** 2 : this.chuteT; // ease out with overshoot
     c.scale.set(s, Math.max(0.05, s), s);
-    c.rotation.x = Math.sin(t * 2.3 + this.phase) * (this.gear === 'glider' ? 0.12 : 0.07); // gliders bank more
-    // a stalled glider pitches its nose up
-    this.chuteStall = (this.chuteStall || 0) + ((this.chute && this.stalled ? 0.35 : 0) - (this.chuteStall || 0)) * (1 - Math.exp(-dt * 4));
-    c.rotation.z = Math.sin(t * 1.9 + this.phase * 2) * 0.09 + this.chuteStall;
+    c.rotation.x = Math.sin(t * 2.3 + this.phase) * 0.07;
+    c.rotation.z = Math.sin(t * 1.9 + this.phase * 2) * 0.09;
   }
 
   dispose() {

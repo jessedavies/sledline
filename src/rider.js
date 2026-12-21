@@ -335,35 +335,6 @@ export function buildCanopy(color) {
   g.position.set(-0.25, 0.2, 0);
   return g;
 }
-// Hang glider: a delta wing over the rider, nose forward, with a control bar to hold.
-export function buildGlider(color) {
-  const g = new THREE.Group();
-  const nose = [1.5, 2.55, 0], tail = [-0.9, 2.75, 0], L = [-1.0, 2.25, -2.5], R = [-1.0, 2.25, 2.5];
-  const tri = (a, b, c) => [...a, ...b, ...c];
-  const wing = new THREE.BufferGeometry();
-  wing.setAttribute('position', new THREE.Float32BufferAttribute([...tri(nose, L, tail), ...tri(nose, tail, R)], 3));
-  const a = new THREE.Color(color), w = new THREE.Color('#f4f1ea'), cols = [];
-  // jacket colour fading to pale at the trailing edge
-  for (const p of [nose, L, tail, nose, tail, R]) (p === tail ? w : a).toArray(cols, cols.length);
-  wing.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-  wing.computeVertexNormals();
-  const mesh = new THREE.Mesh(wing, CANOPY);
-  mesh.castShadow = true;
-  g.add(mesh);
-  // keel and cross tube, then the A-frame control bar down in front of the rider
-  const bar = [0.35, 1.15];
-  const pts = [
-    ...nose, ...tail, ...L, ...R,
-    0.1, 2.6, 0, bar[0], bar[1], -0.55, 0.1, 2.6, 0, bar[0], bar[1], 0.55,
-    bar[0], bar[1], -0.55, bar[0], bar[1], 0.55,
-    0.1, 2.6, 0, 0, 0.9, 0,
-  ];
-  const tubes = new THREE.BufferGeometry();
-  tubes.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  g.add(new THREE.LineSegments(tubes, CORDS));
-  g.position.set(-0.25, 0, 0);
-  return g;
-}
 const CANOPY = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide, flatShading: true });
 const CORDS = new THREE.LineBasicMaterial({ color: '#4d5a63', transparent: true, opacity: 0.7 });
 

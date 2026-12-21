@@ -130,6 +130,39 @@ function extrude(pts, nrm, dist, profile, uScale, closed = true) {
   return g;
 }
 
+// Riders roll off the start deck at 7–8 m/s, so a line that begins even 15 cm above the
+// deck is a lip the whole pack hits head-on. A stroke that starts at the start pin gets a
+// short run-in under the deck edge, and its first few metres ease from deck height into
+// the drawn slope without ever climbing above the deck. Strokes already eased start
+// behind the pin, so running this again leaves them alone.
+export const START_EASE = 4; // metres of drawn line blended into the run-in
+const START_RUNIN = 2; // metres of line laid back along the deck
+export function easeStart(pts, course) {
+  if (!course || pts.length < 2) return pts;
+  const S = course.start;
+  if (Math.hypot(pts[0][0] - S.x, pts[0][1] - S.y) > 1.5) return pts;
+  // the line's top surface (points + half thickness) sits flush with the deck
+  const top = course.heightAt(S.x - 0.3, 0) - T;
+  // height of the drawn line at x, walking its first segments
+  const yAt = (x) => {
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+      if (bx >= x && bx > ax) return ay + (by - ay) * Math.max(0, (x - ax) / (bx - ax));
+    }
+    return null;
+  };
+  const out = [[S.x - START_RUNIN, top], [S.x, top]];
+  for (let d = 0.5; d < START_EASE; d += 0.5) {
+    const y = yAt(S.x + d);
+    if (y === null) break;
+    const k = d / START_EASE, w = k * k * (3 - 2 * k);
+    out.push([S.x + d, top + (Math.min(y, top) - top) * w]);
+  }
+  const i0 = pts.findIndex(([x]) => x >= S.x + START_EASE);
+  if (i0 >= 0) out.push(...pts.slice(i0));
+  return out.length > 2 ? out : pts;
+}
+
 export function simplify(pts, eps) {
   if (pts.length < 3) return pts.slice();
   const keep = new Uint8Array(pts.length);
@@ -317,6 +350,7 @@ export class LineSystem {
     if (!opts.raw) pts = smoothPath(simplify(rawPts, 0.06));
     if (pts.length < 2) return null;
     if (!opts.preserveDirection && pts[pts.length - 1][0] < pts[0][0]) pts = pts.slice().reverse();
+    if (type !== 'antigrav') pts = easeStart(pts, this.course);
     const stroke = { id: this.nextId++, type, pts, segs: [] };
     stroke.mesh = this.buildMesh(type, pts);
     this.group.add(stroke.mesh);

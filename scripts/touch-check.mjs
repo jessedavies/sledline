@@ -75,7 +75,8 @@ for (const name of names) {
   let st = await strokes(page);
   assert.equal(st.length, 1);
   {
-    const p = st[0].pts, [ax, ay] = p[0], [bx, by] = p.at(-1);
+    // past the eased run-off from the start deck (START_EASE, 4 m)
+    const p = st[0].pts.filter(([x]) => x >= start[0] + 4), [ax, ay] = p[0], [bx, by] = p.at(-1);
     const bow = Math.max(...p.map(([x, y]) => Math.abs((x - ax) * (by - ay) - (y - ay) * (bx - ax)) / Math.hypot(bx - ax, by - ay)));
     assert.ok(bow < 0.03, `${name}: hold straightens (bow ${bow})`);
   }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { generateCourse } from '../src/course.js';
-import { Body, Sim, stepBody, GLIDE_TIME } from '../src/physics.js';
+import { Body, Sim, stepBody, CHUTE_TIME } from '../src/physics.js';
 import { LineSystem, simplify, smoothPath, erasePath } from '../src/lines.js';
 
 const course = generateCourse(4242);
@@ -22,6 +22,7 @@ function segment(ax, ay, bx, by, type = 'static') {
   const len = Math.hypot(bx - ax, by - ay);
   return { ax, ay, bx, by, len, tx: (bx - ax) / len, ty: (by - ay) / len, type };
 }
+const polyline = (pts) => pts.slice(1).map((p, i) => segment(pts[i][0], pts[i][1], p[0], p[1]));
 function world(segments) {
   return { course, lines: makeLines(segments), rails: course.rails };
 }
@@ -223,17 +224,16 @@ test('parachutes turn a long drop into a soft landing, and only when switched on
   let top = -Infinity;
   for (let x = 30; x <= 160; x += 1) top = Math.max(top, course.heightAt(x, 0));
   const deck = top + 4;
-  const drop = (parachutes, gear = 'chute') => {
+  const drop = (parachutes, height = 30) => {
     const sim = new Sim(new THREE.Scene(), world([segment(30, deck, 160, deck)]));
     sim.setCount(1, 7);
     sim.parachutes = parachutes;
     const events = [];
     sim.on((type) => events.push(type));
     const r = sim.riders[0];
-    r.gear = gear;
     r.state = 'riding';
     r.delay = 0;
-    r.sled.p.set(40, deck + 30, 0);
+    r.sled.p.set(40, deck + height, 0);
     r.sled.v.set(8, 0, 0);
     r.apex = r.sled.p.y;
     r.wasGround = false;
@@ -249,17 +249,10 @@ test('parachutes turn a long drop into a soft landing, and only when switched on
   assert.equal(on.r.state, 'riding');
   assert.equal(on.r.chute, false, 'the canopy packs away on landing');
   assert.ok(on.r.sled.p.x > 60, 'the rider keeps gliding forward');
-  const glider = drop(true, 'glider');
-  assert.ok(glider.events.includes('chute') && !glider.events.includes('crash'), 'hang gliders land safely too');
-  assert.equal(glider.r.state, 'riding');
-  assert.ok(Math.abs(glider.r.sled.p.z) < 3, 'and stay in their lane');
-});
-
-test('riders carry a mix of parachutes and hang gliders', () => {
-  const sim = new Sim(new THREE.Scene(), world([]));
-  sim.setCount(30, 42);
-  const gear = sim.riders.map((r) => r.gear);
-  assert.ok(gear.filter((g) => g === 'glider').length >= 8 && gear.filter((g) => g === 'chute').length >= 8);
+  // a really long fall needs more than one: each lasts CHUTE_TIME, then a fresh one opens
+  const long = drop(true, 70);
+  assert.ok(long.events.filter((e) => e === 'chute').length >= 2, 'a long fall opens another parachute');
+  assert.ok(!long.events.includes('crash'), 'and still lands safely');
 });
 
 test('ordinary hops never open a parachute', () => {
@@ -280,24 +273,66 @@ test('ordinary hops never open a parachute', () => {
   assert.ok(!events.includes('chute'));
 });
 
-test('a hang glider only has lift for a few seconds, then stalls into a slow drift', () => {
+test('a parachute only lasts a couple of seconds', () => {
   const sim = new Sim(new THREE.Scene(), world([]));
   sim.setCount(1, 7);
   sim.parachutes = true;
   const r = sim.riders[0];
-  r.gear = 'glider';
+  const events = [];
+  sim.on((type) => events.push(type));
   r.state = 'riding';
   r.sled.p.set(60, course.heightAt(60, 0) + 400, 0);
   r.sled.v.set(14, -12, 0);
   r.apex = r.sled.p.y + 10;
   r.wasGround = false;
-  let speedAtLimit = 0;
-  for (let t = 0; t < GLIDE_TIME + 4; t += 1 / 60) {
+  let openFor = 0, longest = 0;
+  for (let t = 0; t < 8; t += 1 / 60) {
     sim.step(1 / 60);
-    if (!speedAtLimit && r.chuteAge > GLIDE_TIME) speedAtLimit = r.sled.v.x;
+    openFor = r.chute ? openFor + 1 / 60 : 0;
+    longest = Math.max(longest, openFor);
   }
-  assert.ok(r.chute && r.stalled);
-  assert.ok(speedAtLimit > 11, 'it cruises while it has lift');
-  assert.ok(r.sled.v.x < speedAtLimit * 0.25, 'then loses most of its forward speed');
-  assert.ok(r.sled.v.y < -4, 'and sinks faster');
+  assert.ok(longest <= CHUTE_TIME + 0.05, `open for ${longest.toFixed(2)} s`);
+  assert.ok(events.filter((e) => e === 'chute').length >= 2, 'and redeploys on a long fall');
+});
+
+test('a stroke from the start pin runs flush off the deck, however the finger wobbled', async () => {
+  const { easeStart, START_EASE } = await import('../src/lines.js');
+  const S = course.start;
+  const top = course.heightAt(S.x - 0.3, 0) - 0.13;
+  for (const wobble of [0, 0.15, 0.3, -0.3]) {
+    const drawn = [[S.x, S.y + wobble], [S.x + 1, S.y + wobble], [S.x + 40, S.y - 12]];
+    const eased = easeStart(drawn, course);
+    assert.ok(eased[0][0] < S.x - 1, 'it starts back on the deck');
+    for (const [x, y] of eased) if (x < S.x + START_EASE) assert.ok(y <= top + 1e-9, `never above the deck at ${x.toFixed(1)}`);
+    for (let i = 2; i < eased.length; i++) {
+      const s1 = (eased[i - 1][1] - eased[i - 2][1]) / (eased[i - 1][0] - eased[i - 2][0]);
+      const s2 = (eased[i][1] - eased[i - 1][1]) / (eased[i][0] - eased[i - 1][0]);
+      if (eased[i][0] <= S.x + START_EASE) assert.ok(Math.abs(Math.atan(s2) - Math.atan(s1)) < 0.2, 'no kinks in the run-off');
+    }
+    assert.deepEqual(easeStart(eased, course), eased, 'easing twice changes nothing');
+  }
+  const far = [[S.x + 30, S.y - 5], [S.x + 60, S.y - 15]];
+  assert.equal(easeStart(far, course), far, 'strokes away from the pin are left alone');
+});
+
+test('a wobbly start no longer costs riders', async () => {
+  const { easeStart } = await import('../src/lines.js');
+  const S = course.start;
+  const lost = (ease) => {
+    let n = 0;
+    for (const lip of [0.15, 0.3]) {
+      let pts = [[S.x, S.y + lip]];
+      for (let x = S.x + 0.6; x < S.x + 100; x += 0.6) pts.push([x, S.y - (x - S.x) * 0.3]);
+      if (ease) pts = easeStart(pts, course);
+      const sim = new Sim(new THREE.Scene(), world(polyline(pts)));
+      sim.setCount(30, 3);
+      sim.on((type, r) => { if ((type === 'crash' || type === 'fall') && r.sled.p.x < S.x + 25) n++; });
+      for (let i = 0; i < 60 * 10; i++) sim.step(1 / 60);
+      n += sim.riders.filter((r) => r.state === 'riding' && r.sled.p.x < S.x + 20).length;
+    }
+    return n;
+  };
+  const before = lost(false), after = lost(true);
+  assert.ok(before >= 6, `the lip costs riders without easing (${before})`);
+  assert.ok(after <= 1, `and almost none with it (${after})`);
 });

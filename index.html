@@ -40,6 +40,7 @@
 
     <aside id="board" class="glass hidden" aria-label="Race standings">
       <div class="bhead"><b>Standings <span class="live-dot"></span></b><span id="board-sub"></span></div>
+      <div id="board-card" class="hidden"></div>
       <div id="board-list"></div>
     </aside>
     <div id="countdown" class="hidden"></div>
@@ -58,7 +59,7 @@
         <button class="icon" id="btn-fit" title="Fit route (F)" aria-label="Fit route"><svg viewBox="0 0 24 24"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /></svg></button>
       </div>
       <div class="sep"></div>
-      <button class="icon" id="btn-chute" title="Soft landings: parachutes and hang gliders on long falls (P)" aria-label="Soft landings" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 11a9 7 0 0 1 18 0ZM3 11l9 9 9-9M9 11l3 9 3-9" /></svg></button>
+      <button class="icon" id="btn-chute" title="Soft landings: parachutes on long falls (P)" aria-label="Soft landings" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 11a9 7 0 0 1 18 0ZM3 11l9 9 9-9M9 11l3 9 3-9" /></svg></button>
       <div class="stepper" title="Number of riders">
         <button id="r-minus" aria-label="Fewer riders">−</button>
         <div><b id="r-count">30</b><span>riders</span></div>
@@ -95,8 +96,8 @@
         <div><i style="--line:#8b7aad"></i><b>Anti-grav</b><span>Loops &amp; ceilings</span></div>
         <div><i style="--line:#669885"></i><b>Bounce</b><span>Spring-loaded</span></div>
       </div>
-      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Tap a rider mid-race to watch them · Turn on <b>soft landings</b> (the parachute button) and long falls end in a parachute or hang glider · The calendar button opens today’s mountain, the same for everyone · Share from the results to send your score or your route</p>
-      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · ← → to switch riders, ↑ for the leader · P for soft landings: parachutes and hang gliders on long falls · D for today’s mountain · Share from the results to challenge a friend</p>
+      <p class="small dim for-touch">Hold near the edge to keep drawing down the mountain · Pause at the end of a line to straighten it · Two fingers to move and zoom · Drag to orbit during a race · Tap a rider mid-race to watch them · If your pick wipes out, tap a rider who was behind them to back them for half points · Turn on <b>soft landings</b> (the parachute button) and riders open a parachute on long falls · The calendar button opens today’s mountain, the same for everyone · Share from the results to send your score or your route</p>
+      <p class="small dim for-mouse">Space + drag to pan · Pinch to zoom · Shift for straight lines · F to fit your route · Drag to orbit during a race · ← → to switch riders, ↑ for the leader · B backs the rider on camera if your pick wipes out · P for soft landings: parachutes on long falls · D for today’s mountain · Share from the results to challenge a friend</p>
       <button id="help-close" class="cta">Start drawing <span>→</span></button>
     </section>
 
