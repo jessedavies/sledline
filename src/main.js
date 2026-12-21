@@ -9,6 +9,7 @@ import { makeComposer } from './post.js';
 import { mountainName, clamp, lerp } from './rng.js';
 import { ROSTER_SEED, recordRace, headline, cleanName } from './roster.js';
 import { Director, Ticker, bestMoment, gapSeconds } from './broadcast.js';
+import { EventView } from './events.js';
 import { dateKey, dailySeed, dailyNumber, nextStreak, encodeRoute, decodeRoute, dailyText, challengeText } from './share.js';
 
 // ---------------------------------------------------------------------------
@@ -94,6 +95,7 @@ post.ao.enabled = QUALITY[quality].ao;
 const fx = new Particles(5000, false);
 const glow = new Particles(1500, true);
 const snowfall = new Snowfall(1600);
+const eventView = new EventView(scene);
 scene.add(fx.points, glow.points, snowfall.points);
 const audio = new Audio();
 
@@ -449,12 +451,24 @@ function onBack(r) {
 }
 race.onBack = onBack;
 
+let avFrame = 0; // 0..1, how far the camera has pulled back for an avalanche
 function leaders() {
-  if (replay && !replay.ff) return (replay.m.rider.state === 'crashed' ? replay.m.rider.person.p : replay.m.rider.sled.p).clone();
+  if (replay && !replay.ff) {
+    const f = replay.m.focus?.(), rr = replay.m.rider;
+    if (f) return f;
+    if (rr) return (rr.state === 'crashed' ? rr.person.p : rr.sled.p).clone();
+  }
   const win = race.order[0];
   if (run.pulse > 0 && win) return win.sled.p.clone();
   if (camMode === DIRECTOR && !watched && director.target()) return director.target().clone();
   const f = focusRider();
+  // an avalanche on the way: for a few seconds the chase is the story, so frame the
+  // snow front and the riders running from it
+  const av = sim.events.avalanche;
+  if (f && av && !watched && av.age < 10) {
+    avFrame = Math.min(1, avFrame + 0.02);
+  } else avFrame = Math.max(0, avFrame - 0.02);
+  if (f && avFrame > 0 && av) return f.sled.p.clone().lerp(new THREE.Vector3(av.x + 14, av.y - 2, 0), 0.9 * avFrame);
   if (f) return f.sled.p.clone();
   const act = sim.riders.filter((r) => r.state === 'riding' || (r.state === 'crashed' && !r.done));
   const pool = act.length ? act : sim.riders.filter((r) => r.state !== 'lost');
@@ -481,7 +495,7 @@ function computePlayCam(dt, snap) {
     focus.lerp(L, k);
   }
   let pos, look;
-  let z = playZoom;
+  let z = playZoom * (1 + 0.15 * avFrame);
   // the director picks its own framing for each shot
   const fm = replay ? replay.m.frame : camMode === DIRECTOR ? (director.shot?.frame ?? 0) : camMode;
   if (fm === 0) {
@@ -577,7 +591,8 @@ function resetRun() {
   pile.length = 0;
   director.reset();
   ticker.clear();
-  Object.assign(comm, { clock: 0, lead: null, places: [], photoCue: false });
+  Object.assign(comm, { clock: 0, lead: null, places: [], photoCue: false, snowmanHits: 0, snowmanM: null, avStart: 0 });
+  eventView.hide();
   Object.assign(run, { stars: 0, finished: 0, crashes: 0, flips: 0, air: 0, airSum: 0, top: 0, resultsShown: false, endTimer: 0, time: 0, pulse: 0 });
   resetStars();
   fx.clear(); glow.clear();
@@ -712,6 +727,7 @@ function confetti(x, y, z, n = 60) {
 const CRASH_WORDS = ['Wipeout', 'Tumbled', 'Lost balance'];
 sim.on((type, r, a) => {
   if (!run.active || replay?.ff) return;
+  if (type === 'event') { raceEvent(a); return; }
   const p = r.state === 'crashed' ? r.person.p : r.sled.p;
   director.note(type, r, a, run.time);
   if (!replay) noteMoment(type, r, a);
@@ -724,9 +740,22 @@ sim.on((type, r, a) => {
       run.crashes++;
       audio.crash();
       snowBurst(p, 26, 4.5, 0.6);
-      popup(pick(CRASH_WORDS), p, '#e2463b');
+      popup(r.hitBy || pick(CRASH_WORDS), p, '#e2463b');
+      r.hitBy = null;
       if (r === race.backed) buzz(60);
       if (!replay) pickOut(r);
+      break;
+    case 'buried':
+      r.hitBy = 'Buried!';
+      break;
+    case 'snowman':
+      r.hitBy = 'Snowmanned!';
+      if (audio.throttle('snowman', 300)) audio.land(9);
+      break;
+    case 'snowball':
+      popup('Snowball!', p, '#2f6fd6');
+      audio.bump();
+      if (r === race.backed) buzz(15);
       break;
     case 'fall':
       popup('Off course', p, '#2f6fd6');
@@ -790,15 +819,20 @@ const pile = []; // recent wipeouts, for pile-ups
 const comm = { clock: 0, lead: null, places: [], photoCue: false };
 const ord = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
 // frame: how to shoot it (0 wide, 1 chase), as in computePlayCam. The side camera can end
-// up inside the valley walls, so replays never use it.
-function moment(t0, t1, score, label, rider, frame = 0) {
-  const m = { t0: Math.max(0.3, t0), t1, score: score + (rider === race.backed ? 0.8 : 0), label, rider, frame };
+// up inside the valley walls, so replays never use it. focus: where to look, if not a rider.
+function moment(t0, t1, score, label, rider, frame = 0, focus = null) {
+  const m = { t0: Math.max(0.3, t0), t1, score: score + (rider === race.backed ? 0.8 : 0), label, rider, frame, focus };
   moments.push(m);
   return m;
 }
 function noteMoment(type, r, a) {
   const t = run.time;
   if (type === 'bigair' && a >= 1.2) moment(t - a - 0.8, t + 1.2, 1 + a, `${r.name}’s ${a.toFixed(1)}s in the air`, r);
+  else if (type === 'snowman') {
+    const hits = (comm.snowmanHits = (comm.snowmanHits || 0) + 1);
+    if (comm.snowmanM) Object.assign(comm.snowmanM, { t1: t + 1.5, score: 2.5 + hits * 0.4, label: hits > 1 ? `the evil snowman’s ${hits} victims` : 'the evil snowman' });
+    else comm.snowmanM = moment(t - 2, t + 1.5, 2.5, 'the evil snowman', r, 0, () => { const S = sim.events.snowman; return S && new THREE.Vector3(S.x - 4, S.y, S.z); });
+  }
   else if (type === 'flip') moment(t - 2, t + 1.2, 1.4 + a, `${r.name}’s ${a > 1 ? a + ' flips' : 'flip'}`, r);
   else if (type === 'crash' && !r.finished) { // bumps in the finish pen aren't a story
     while (pile.length && t - pile[0].t > 1.5) pile.shift();
@@ -843,6 +877,29 @@ function commentate(dt) {
     if (comm.places.length > 4) comm.places.shift();
     if (comm.places[0] - i >= 3) { ticker.say(`${b.name} up to ${ord(i + 1)}!`, 2.4); comm.places = [i]; }
   } else comm.places = [];
+}
+
+// random events: call them, rumble, and keep the good ones for the replay
+const EVENT_LINES = {
+  avalanche: 'AVALANCHE! It’s coming down behind the pack',
+  snowman: 'An evil snowman is on the line!',
+  storm: 'Snowstorm rolling in',
+};
+function raceEvent({ kind, phase, count }) {
+  if (phase === 'start') {
+    ticker.say(EVENT_LINES[kind], 3.5, 3.4);
+    buzz([20, 30, 20]);
+    if (kind === 'avalanche') { audio.burst(120, 1.8, 0.35, 0.5); audio.burst(70, 2.6, 0.3, 0.4); comm.avStart = run.time; }
+    else if (kind === 'storm') audio.burst(900, 2.5, 0.12, 0.3);
+    else audio.tone(196, 0.5, 'sawtooth', 0.05, 0.5);
+    return;
+  }
+  if (kind === 'avalanche' && count) {
+    ticker.say(count === 1 ? 'The avalanche buried 1 rider' : `The avalanche buried ${count} riders`, 2.2);
+    if (!replay) moment(comm.avStart + 1, Math.min(run.time - 2, comm.avStart + 9), 3 + count * 0.4, count > 1 ? `the avalanche (${count} buried)` : 'the avalanche', null, 0,
+      () => { const A = sim.events.avalanche; return A && new THREE.Vector3(A.x + 6, A.y, 0); });
+  } else if (kind === 'snowman' && count) ticker.say(`The snowman flattened ${count === 1 ? '1 rider' : count + ' riders'} and melted away`, 1.8);
+  else if (kind === 'storm') ticker.say('The storm passes', 1);
 }
 
 let replay = null; // { m, saved, t, ff, ending }
@@ -1506,6 +1563,7 @@ addEventListener('keydown', (e) => {
   if (i >= 0) setTool(TOOLS[i]);
   if (k === 'e') setTool('eraser');
   if (k === 'p') toggleChutes();
+  if (k === 'v') toggleEvents();
   if (k === '=' || k === '+') editCam.dist = clamp(editCam.dist / 1.25, 14, 320);
   if (k === '-' || k === '_') editCam.dist = clamp(editCam.dist * 1.25, 14, 1800);
   if (k === 'arrowright') editCam.cx += editCam.dist * 0.15;
@@ -1546,6 +1604,18 @@ function toggleChutes() {
   setChutes(!sim.parachutes);
   audio.click();
   toast(sim.parachutes ? 'Soft landings on. Riders open a parachute on long falls.' : 'Soft landings off.');
+}
+// Random events: off by default so test rides stay predictable while you build
+function setEvents(on) {
+  sim.events.enabled = on;
+  $('btn-events').classList.toggle('on', on);
+  $('btn-events').setAttribute('aria-pressed', String(on));
+  localStorage.setItem('sledline:events', on ? '1' : '');
+}
+function toggleEvents() {
+  setEvents(!sim.events.enabled);
+  audio.click();
+  toast(sim.events.enabled ? 'Random events on. Watch out for avalanches, an evil snowman and snowstorms.' : 'Random events off.');
 }
 function toggleMute() {
   audio.init();
@@ -1685,7 +1755,9 @@ $('res-podium').addEventListener('click', (e) => {
 $('btn-cam').onclick = cycleCam;
 $('btn-slow').onclick = toggleSlow;
 $('btn-chute').onclick = toggleChutes;
+$('btn-events').onclick = toggleEvents;
 setChutes(!!localStorage.getItem('sledline:parachutes'));
+setEvents(!!localStorage.getItem('sledline:events'));
 $('btn-sound').onclick = toggleMute;
 $('btn-help').onclick = toggleHelp;
 $('help-close').onclick = closeHelp;
@@ -1811,7 +1883,11 @@ function tick() {
   if (pen) pen.material.emissiveIntensity = 0;
   updateCamera(rdt);
   updateRoutePins();
-  snowfall.update(rdt, t, mode === 'play' ? focus : camLook);
+  const storm = mode === 'play' ? sim.events.stormLevel : 0;
+  snowfall.update(rdt, t, mode === 'play' ? focus : camLook, storm);
+  if (storm > 0) { scene.fog.near *= 1 - storm * 0.85; scene.fog.far *= 1 - storm * 0.72; }
+  if (mode === 'play' && !replay?.ff) eventView.update(sim.events, t, rdt, (x, y, z, n) => snowBurst({ x, y, z }, n, 3, 0.7));
+  else if (mode !== 'play') eventView.hide();
   updatePopups(rdt);
   updateHud();
   post.composer.render(rdt);

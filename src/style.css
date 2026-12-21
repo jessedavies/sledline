@@ -65,7 +65,8 @@ kbd { font: 400 10px/1 ui-monospace, monospace; opacity: 0.6; margin-left: 6px; 
 .edit-actions { display: flex; gap: 1px; }
 #btn-chute { margin-right: 4px; }
 #btn-chute[aria-pressed="true"] { background: rgba(36, 56, 69, 0.11); color: var(--ink); }
-#toolbar.playing #btn-chute { display: none; }
+#toolbar.playing #btn-chute, #toolbar.playing #btn-events { display: none; }
+#btn-events[aria-pressed="true"] { background: rgba(36, 56, 69, 0.11); color: var(--ink); }
 .stepper { display: flex; align-items: center; gap: 1px; }
 .stepper button { width: 24px; height: 28px; border-radius: 12px; color: #71808a; font-size: 16px; font-weight: 400; }
 @media (hover: hover) { .stepper button:hover { background: rgba(35, 54, 66, 0.06); } }
@@ -366,10 +367,11 @@ button { touch-action: manipulation; }
 }
 /* small phone on its side: the editor row is tight, so trim each control a little */
 @media (max-height: 500px) and (max-width: 700px) {
-  .touch .tool { min-width: 48px; padding: 8px 3px; }
-  .touch .edit-actions .icon, .touch #btn-chute { width: 40px; }
+  .touch #toolbar { gap: 2px; padding: 5px; }
+  .touch .tool { min-width: 44px; padding: 8px 2px; }
+  .touch .edit-actions .icon, .touch #btn-chute, .touch #btn-events { width: 38px; }
   .touch #btn-chute { margin-right: 0; }
-  .touch #btn-play { padding: 0 14px; }
+  .touch #btn-play { padding: 0 12px; }
 }
 
 /* roster: the pick's record while choosing, and renaming from the results */
@@ -410,3 +412,7 @@ body:not(.playing) #ticker, .results #ticker { display: none; }
 .touch #replay-badge { top: var(--t); font-size: 13px; padding: 4px 4px 4px 14px; }
 .touch #replay-badge button { min-height: 40px; padding: 0 16px; }
 @media (max-width: 700px), (max-height: 500px) { .touch.playing #ticker { top: auto; bottom: calc(var(--b) + 76px); } }
+/* tablet in portrait: the editor row only just fits, so slim the tool buttons */
+@media (min-width: 701px) and (max-width: 900px) and (min-height: 501px) {
+  .touch .tool { min-width: 52px; padding: 8px 4px; }
+}

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { LANE_HALF } from './course.js';
 import { mulberry32 } from './rng.js';
 import { buildRiderModel, buildCanopy } from './rider.js';
+import { RaceEvents } from './events.js';
 
 export const G = 14;
 const DRAG = 0.0042;
@@ -548,6 +549,7 @@ export class Sim {
     this.time = 0;
     this.seed = 1;
     this.parachutes = false;
+    this.events = new RaceEvents(this);
   }
   get course() { return this.world.course; }
   on(fn) { this.listeners.push(fn); }
@@ -568,6 +570,7 @@ export class Sim {
   reset(raceSeed = (Math.random() * 2 ** 32) >>> 0) {
     this.raceSeed = raceSeed;
     this.rand = mulberry32(raceSeed);
+    this.events.reset(raceSeed);
     this.time = 0;
     const n = this.riders.length;
     const perRow = Math.min(n > 20 ? 6 : 5, n);
@@ -590,6 +593,7 @@ export class Sim {
       for (const r of this.riders) r.step(h, this);
       this.collideRiders();
     }
+    this.events.step(dt);
   }
 
   collideRiders() {

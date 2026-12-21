@@ -10,6 +10,14 @@ On a phone or tablet, draw with one finger and hold near the edge to keep going 
 
 Turn on **soft landings** with the parachute button next to the rider count (or press P while drawing). Riders who drop a long way then open a parachute instead of wiping out. Each one lasts 2 seconds, so it breaks the fall without slowing the race. After it packs away there's a 2-second wait before another can open. The setting is remembered.
 
+Turn on **random events** with the mountain button next to it (or press V while drawing). Each race then gets one surprise, sometimes two:
+
+- **Avalanche:** a wall of snow breaks loose behind the pack and chases it down. It's a little quicker than whoever it's chasing, so stragglers get buried and riders who keep their speed up get away.
+- **Evil snowman:** pops up on your line ahead of the leader, flattens anyone who rides into its lane, and throws snowballs that knock riders back without ending their race. It melts after about 14 seconds.
+- **Snowstorm:** the snow comes in sideways and the view closes in. Gusts push airborne riders across the lane and a headwind slows everyone a touch.
+
+Events come from the race's seed, so a replay shows the same avalanche. They're off by default so test rides stay predictable while you build.
+
 **The riders remember.** The same riders race every mountain, and each keeps a record: races, wins, podiums, wipeouts and their last five results. Your pick's record shows on the standings while you choose, the countdown opens with a storyline ("Pia goes for 3 in a row"), and riders earn titles like *the Champ* or *Crash magnet*. Rename your pick from the results card (the pencil next to their name); the record stays with them.
 
 **Second chance.** If your pick wipes out, you have 8 seconds to back one of the riders who were behind them: tap them, tap their row in the standings, or press B for the rider on camera. A backup earns half the usual bonus.

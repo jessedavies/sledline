@@ -140,13 +140,15 @@ export class Snowfall {
     this.points = new THREE.Points(g, this.material);
     this.points.frustumCulled = false;
   }
-  update(dt, t, center) {
+  // storm: 0..1, heavier and sideways in a snowstorm
+  update(dt, t, center, storm = 0) {
     const p = this.points.geometry.attributes.position;
+    const fall = 1 + storm * 3, wind = storm * 16;
     for (let i = 0; i < this.count; i++) {
       let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
       const s = this.seed[i];
-      y -= (1.2 + s * 1.4) * dt;
-      x += (Math.sin(t * 0.7 + s * 40) * 0.6 + 0.8) * dt;
+      y -= (1.2 + s * 1.4) * fall * dt;
+      x += (Math.sin(t * 0.7 + s * 40) * 0.6 + 0.8 - wind) * dt;
       z += Math.cos(t * 0.5 + s * 30) * 0.5 * dt;
       // wrap around the camera target
       const dx = x - center.x, dz = z - center.z, dy = y - center.y;
