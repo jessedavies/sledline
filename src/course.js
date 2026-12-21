@@ -222,7 +222,7 @@ export function generateCourse(seed, route = null) {
     return d;
   }
 
-  function rawHeight(x, z) {
+  function naturalHeight(x, z) {
     const az = Math.abs(z);
     const datum = envAt(x);
     let h = datum;
@@ -247,6 +247,17 @@ export function generateCourse(seed, route = null) {
       h = lerp(h, lerp(gully, bed, fillAt(x)), clearance);
     }
     return h;
+  }
+
+  // The finish apron starts level across the whole lane, at the height lines arrive at.
+  // The valley's bowl made it up to 0.4 m higher off-centre, a step that launched riders
+  // at race speed. It blends back into the natural snow over the next 16 m.
+  const apronY = naturalHeight(finishX, 0);
+  function rawHeight(x, z) {
+    const h = naturalHeight(x, z);
+    if (x < finishX || x > finishX + 16) return h;
+    const w = smoothstep(BUILD_HALF + 3, BUILD_HALF, Math.abs(z)) * smoothstep(finishX + 16, finishX + 6, x);
+    return lerp(h, apronY, w);
   }
 
   const H = new Float32Array(nx * nz);

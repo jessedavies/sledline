@@ -17,7 +17,8 @@ const CHUTE_DROP = 6;
 const CHUTE_SINK = 4; // m/s
 const CHUTE_DRAG = 0.25; // forward speed lost per second
 export const CHUTE_TIME = 2;
-export const CHUTE_COOLDOWN = 2; // after one packs away, no new parachute for this long
+export const CHUTE_COOLDOWN = 2;
+export const FINISH_BRAKE = 2; // per second, on the ground after the finish line // after one packs away, no new parachute for this long
 
 function clampLean(value) { return Math.max(-0.35, Math.min(0.35, value)); }
 
@@ -338,7 +339,7 @@ export class Rider {
       // judge landing in the pitch plane only (roll is cosmetic)
       const pu = Math.hypot(upNow.x, upNow.y) || 1, pn = Math.hypot(n.x, n.y) || 1;
       const pitchDot = (upNow.x * n.x + upNow.y * n.y) / (pu * pn);
-      if (landing && pitchDot < -0.2 && this.air > 0.4 && !onAG) this.crash(sim);
+      if (landing && pitchDot < -0.2 && this.air > 0.4 && !onAG && !this.finished) this.crash(sim);
       const fwd = _t.copy(b.v).addScaledVector(n, -b.v.dot(n));
       if (fwd.lengthSq() < 0.05) fwd.set(1, 0, 0).applyQuaternion(this.q).addScaledVector(n, -n.dot(fwd));
       fwd.normalize();
@@ -391,11 +392,19 @@ export class Rider {
     }
 
     if (this.state === 'riding') {
-      if (b.impact > CRASH_IMPACT) this.crash(sim);
       const finish = sim.course.finish;
       if (!this.finished && b.p.x > finish.x && Math.abs(b.p.z) <= LANE_HALF && b.p.y >= finish.y - 0.5 && b.p.y <= finish.y + 5) {
         this.finished = true;
         sim.emit('finish', this);
+      }
+      // a rider over the line has done their race: a rough landing on the apron is a skid
+      if (b.impact > CRASH_IMPACT && !this.finished) this.crash(sim);
+      // Over the line, riders dig in and skid to a stop in the finish area. Plain snow
+      // alone takes 100 m+ from race speed, which carried them off the end of the mountain.
+      if (this.finished) {
+        const k = b.ground ? FINISH_BRAKE : FINISH_BRAKE * 0.3;
+        b.v.x *= Math.exp(-dt * k);
+        b.v.z *= Math.exp(-dt * k * 2);
       }
     }
 
@@ -599,7 +608,9 @@ export class Sim {
   collideRiders() {
     const bodies = [];
     for (const r of this.riders) {
-      if (r.state === 'ready' || r.state === 'lost') continue;
+      // finished riders are out of the race and brake hard, so they pass through each
+      // other rather than getting rammed off the mountain by the next rider in
+      if (r.state === 'ready' || r.state === 'lost' || r.finished) continue;
       bodies.push({ b: r.sled, rad: 0.75, r });
       if (r.state === 'crashed') bodies.push({ b: r.person, rad: 0.45, r });
     }

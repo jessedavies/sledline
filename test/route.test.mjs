@@ -366,3 +366,27 @@ test('a race run again from its seed plays out exactly the same (replays depend 
   sim.reset();
   assert.notEqual(sim.raceSeed, seed, 'a new race gets a new seed');
 });
+
+test('the pack finishes cleanly and pulls up before the end of the mountain', async () => {
+  const { easeStart } = await import('../src/lines.js');
+  const S = course.start, F = course.finish, L = course.finishX + 22;
+  for (const power of [1, 2]) {
+    // drawn to the arch the way a finger does it: points every 0.6 m, the last just short
+    const drawn = [];
+    for (let x = S.x; x <= F.x; x += 0.6) drawn.push([x, S.y + (F.y - S.y) * ((x - S.x) / (F.x - S.x)) ** power]);
+    drawn.push([F.x - 0.2, F.y + 0.1]);
+    const sim = new Sim(new THREE.Scene(), world(polyline(easeStart(drawn, course))));
+    sim.setCount(30, 1);
+    sim.reset(5);
+    let crashes = 0, air = 0;
+    sim.on((type, r) => { if (type === 'crash' && r.sled.p.x > F.x - 30) crashes++; });
+    for (let i = 0; i < 60 * 70 && !sim.allDone; i++) {
+      sim.step(1 / 60);
+      for (const r of sim.riders) if (r.finished) air = Math.max(air, r.sled.p.y - course.heightAt(r.sled.p.x, r.sled.p.z));
+    }
+    assert.ok(air < 1.2, `nobody gets launched off the apron (${air.toFixed(2)} m up)`);
+    assert.ok(crashes <= 1, `${crashes} crashed at the finish`);
+    assert.ok(sim.riders.filter((r) => r.finished).length >= 29);
+    for (const r of sim.riders) assert.ok(r.sled.p.x < L + 8, `stopped at ${r.sled.p.x.toFixed(0)} m, before the end ramp`);
+  }
+});

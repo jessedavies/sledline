@@ -75,3 +75,15 @@ test('races with events replay exactly', () => {
   const a = race('avalanche', 23), b = race('avalanche', 23);
   assert.deepEqual(a.sim.riders.map((r) => [r.state, r.sled.p.x.toFixed(3)]), b.sim.riders.map((r) => [r.state, r.sled.p.x.toFixed(3)]));
 });
+
+test('riders pull up in the finish area instead of sliding off the mountain', () => {
+  const { sim } = race(null, 11, false);
+  const L = course.finishX + 22; // the mountain ends here
+  const done = sim.riders.filter((r) => r.finished);
+  assert.ok(done.length >= 25, `${done.length} finished`);
+  for (const r of done) {
+    assert.ok(r.sled.p.x < L, `stopped at ${r.sled.p.x.toFixed(0)} m, before the end at ${L} m`);
+    assert.ok(Math.abs(r.sled.p.z) <= 5.5, 'and stayed in the lane');
+    assert.notEqual(r.state, 'lost');
+  }
+});
